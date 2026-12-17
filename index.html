@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en" data-type="product" data-radius="sharp" data-buttons="pill" data-motion="yes">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="page-type" content="product">
+  <meta name="site-kind" content="tech">
+  <meta name="theme-color" content="#18191b">
+  <meta name="og:title" content="KA3005P: Control the bench power supply">
+  <meta name="og:description" content="Local web control for the Korad KA3005P bench power supply.">
+  <meta name="og:type" content="website">
+  <meta name="twitter:card" content="summary">
+  <link rel="icon" href="data:,">
+  <meta name="description" content="Local web control for the Korad KA3005P bench power supply.">
+  <title>KA3005P: Control the bench power supply</title>
+  <link rel="stylesheet" href="/static/app.css?v=__ASSET_VERSION__">
+</head>
+<body>
+  <header class="topbar nav">
+    <a class="skip-link" href="#top">Skip to content</a>
+    <div class="shell wrap topbar-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">K5</span>
+        <div>
+          <h1>KA3005P supply control · 30 V / 5 A</h1>
+          <span class="brand-title-mobile">KA3005P</span>
+          <span class="brand-fact">30 V · 5 A</span>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <div class="connection" role="status" aria-live="polite">
+          <span id="dot" class="connection-dot"></span>
+          <span id="connectionText">Disconnected</span>
+        </div>
+        <button class="btn logout" id="logout" type="button">Log out</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="top" class="shell wrap" data-enter>
+      <section class="display-grid" aria-label="Live readings">
+        <div class="panel meter">
+          <div class="readout">
+            <div class="label">Voltage</div>
+            <div class="value"><span id="vout">-.-</span> <span class="unit">V</span></div>
+          </div>
+          <div class="readout">
+            <div class="label">Current</div>
+            <div class="value"><span id="iout">-.---</span> <span class="unit">A</span></div>
+          </div>
+        </div>
+        <aside class="panel state" aria-label="Supply status">
+          <div class="state-row"><span>Device</span><strong id="idn">--</strong></div>
+          <div class="state-row"><span>Mode</span><strong id="mode">--</strong></div>
+          <div class="state-row"><span>Output</span><strong id="outputState">--</strong></div>
+          <div class="state-row"><span>Power</span><strong id="pw">-- W</strong></div>
+          <a class="btn primary" href="#controls">Turn output on</a>
+        </aside>
+      </section>
+
+      <section class="panel chart-panel" aria-label="History">
+        <div class="chart-head">
+          <h2>History</h2>
+          <div class="flags">
+            <label class="flag series-v"><input type="checkbox" id="showV" checked> Voltage</label>
+            <label class="flag series-a"><input type="checkbox" id="showA" checked> Current</label>
+          </div>
+        </div>
+        <canvas id="chart" role="img" aria-label="Line chart of output voltage and current over time"></canvas>
+        <div class="opts-grid">
+          <div class="field"><label for="winSel">Time window</label><select id="winSel"></select></div>
+          <div class="field"><label for="pollSel">Browser refresh</label><select id="pollSel"></select></div>
+          <div class="field"><label for="sampSel">Supply sampling (Pi)</label><select id="sampSel"></select></div>
+        </div>
+        <p class="note" id="rateNote"></p>
+      </section>
+
+      <section class="panel profile-panel" aria-label="Record to CSV">
+        <div class="chart-head">
+          <h2>Supply recording</h2>
+          <div class="flags">
+            <label class="flag series-v"><input type="checkbox" id="recV" checked> Voltage</label>
+            <label class="flag series-a"><input type="checkbox" id="recA" checked> Current</label>
+          </div>
+        </div>
+        <div class="rec-grid">
+          <div class="field"><label for="recSel">Record interval</label><select id="recSel"></select></div>
+          <button class="btn primary" id="recBtn" type="button">Start recording</button>
+        </div>
+        <p class="note" id="recNote"></p>
+        <p class="note rec-err" id="recErr" role="alert"></p>
+        <div class="rec-grid">
+          <div class="field"><label for="recFile">Saved recordings</label><select id="recFile"></select></div>
+          <button class="btn" id="recDl" type="button" disabled>Download CSV</button>
+        </div>
+      </section>
+
+      <section class="panel profile-panel" aria-label="Saved profiles">
+        <h2>Supply profiles</h2>
+        <div class="profile-controls">
+          <div class="field">
+            <label for="profileSel">Active profile</label>
+            <select id="profileSel" aria-label="Switch saved profile"></select>
+          </div>
+          <div class="button-row profile-actions">
+            <button class="btn" id="saveProfile" type="button">Save current</button>
+            <button class="btn" id="newProfile" type="button">New slot</button>
+            <button class="btn" id="renameProfile" type="button">Rename</button>
+            <button class="btn danger" id="deleteProfile" type="button">Delete</button>
+          </div>
+        </div>
+        <p class="note">Changes you apply are saved to the active profile automatically. Switching or deleting the active profile turns the output off; at least one slot must remain.</p>
+      </section>
+
+      <section class="controls" id="controls" aria-label="Configure supply">
+        <div class="panel control-panel">
+          <h2>Set output values</h2>
+          <div class="field-grid">
+            <div class="field">
+              <label for="vin" id="vlab">Voltage setpoint (V)</label>
+              <input id="vin" type="number" step="0.01" min="0" inputmode="decimal" data-w>
+            </div>
+            <div class="field">
+              <label for="iin" id="ilab">Current setpoint (A)</label>
+              <input id="iin" type="number" step="0.001" min="0" inputmode="decimal" data-w>
+            </div>
+          </div>
+          <div class="button-row">
+            <button class="btn" id="setV" type="button" data-w>Set voltage</button>
+            <button class="btn" id="setI" type="button" data-w>Set current</button>
+          </div>
+          <div class="button-row">
+            <button class="btn primary" id="out" type="button" data-w>Turn output on</button>
+          </div>
+        </div>
+
+        <div class="panel control-panel">
+          <h2>Supply protection</h2>
+          <div class="flags">
+            <label class="flag"><input type="checkbox" id="ovp" data-w> OVP</label>
+            <label class="flag"><input type="checkbox" id="ocp" data-w> OCP</label>
+            <label class="flag"><input type="checkbox" id="beep" data-w> Beeper</label>
+          </div>
+          <div class="field-grid prot">
+            <div class="field">
+              <label for="ovpIn">OVP threshold (V)</label>
+              <input id="ovpIn" type="number" step="0.01" min="0" max="30" inputmode="decimal" data-w>
+            </div>
+            <div class="field">
+              <label for="ocpIn">OCP threshold (A)</label>
+              <input id="ocpIn" type="number" step="0.001" min="0" max="5" inputmode="decimal" data-w>
+            </div>
+          </div>
+          <div class="button-row">
+            <button class="btn" id="setOvp" type="button" data-w>Set OVP</button>
+            <button class="btn" id="setOcp" type="button" data-w>Set OCP</button>
+          </div>
+          <p class="note" id="protNote"></p>
+          <p class="readonly" id="ro" hidden>Read-only mode: changes are disabled.</p>
+        </div>
+      </section>
+
+      <p id="err" role="alert"></p>
+  </main>
+
+  <div class="login" id="login" role="dialog" aria-modal="true" aria-labelledby="loginTitle" hidden>
+    <form class="panel login-card" id="loginForm" novalidate>
+      <h2 id="loginTitle">Log in</h2>
+      <p class="note" id="loginNote"></p>
+      <div class="field">
+        <label for="loginUser">Username</label>
+        <input id="loginUser" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="64">
+      </div>
+      <div class="field">
+        <label for="loginPass">Password</label>
+        <input id="loginPass" type="password" autocomplete="current-password" maxlength="1024">
+      </div>
+      <button class="btn primary" id="loginBtn" type="submit">Log in</button>
+      <p id="loginErr" role="alert"></p>
+    </form>
+  </div>
+
+  <script src="/static/app.js?v=__ASSET_VERSION__"></script>
+</body>
+</html>

@@ -1,0 +1,598 @@
+const $ = id => document.getElementById(id);
+let S = null;
+let busy = false;
+let authed = false;
+
+function setLocked(locked) {
+  $("login").hidden = !locked;
+  for (const el of [document.querySelector(".topbar"), document.querySelector("main")]) el.inert = locked;
+}
+
+async function loadLogin(message) {
+  let setup = false, canSetup = true;
+  try {
+    const a = await (await fetch("/api/auth")).json();
+    if (a.authenticated) { enterApp(); return; }
+    setup = a.setup;
+    canSetup = a.can_setup;
+  } catch {
+    message = message || "Cannot reach the server.";
+  }
+  $("loginTitle").textContent = setup ? "Create account" : "Log in";
+  $("loginBtn").textContent = setup ? "Create account" : "Log in";
+  $("loginNote").textContent = !setup ? ""
+    : canSetup ? "No account exists yet. The username and password you enter now will create it."
+    : "No account exists yet. It can only be created from the Pi itself (localhost), for example through an SSH tunnel.";
+  $("loginBtn").disabled = setup && !canSetup;
+  $("loginPass").autocomplete = setup ? "new-password" : "current-password";
+  $("loginErr").textContent = message || "";
+  setLocked(true);
+  $("loginUser").focus();
+}
+
+function lockUi(message) {
+  authed = false;
+  clearInterval(timer);
+  loadLogin(message);
+}
+
+function enterApp() {
+  authed = true;
+  setLocked(false);
+  showErr("");
+  refreshSlots().catch(e => showErr(e.message));
+  schedule();
+  tickAll();
+}
+
+async function api(path, body) {
+  const r = await fetch(path, body ? {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(body)
+  } : {});
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    if (r.status === 401) lockUi();
+    throw new Error(typeof j.detail === "string" ? j.detail : `Error ${r.status}`);
+  }
+  return j;
+}
+
+function renderSlots(data) {
+  const sel = $("profileSel");
+  sel.replaceChildren();
+  for (const slot of data.slots) {
+    sel.add(new Option(slot.name, slot.id));
+  }
+  sel.value = data.active_slot;
+  sel.disabled = Boolean(S && S.read_only);
+  $("deleteProfile").disabled = data.slots.length <= 1 || Boolean(S && S.read_only);
+}
+
+async function refreshSlots() {
+  renderSlots(await api("/api/slots"));
+}
+
+async function slotAction(body) {
+  busy = true;
+  try {
+    const result = await api("/api/slots", body);
+    renderSlots(result);
+    if (result.state) render(result.state);
+    else showErr("");
+  } catch (e) {
+    showErr(e.message);
+    try {
+      await refreshSlots();
+    } catch (refreshError) {
+      showErr(`${e.message}; could not refresh slots: ${refreshError.message}`);
+    }
+  } finally {
+    busy = false;
+  }
+}
+
+function showErr(message) {
+  $("err").textContent = message || "";
+  $("err").hidden = !message;
+}
+
+function put(id, value) {
+  if (document.activeElement !== $(id)) $(id).value = value;
+}
+
+function render(s) {
+  S = s;
+  showErr("");
+  $("dot").className = "connection-dot live";
+  $("connectionText").textContent = "Connected";
+  $("idn").textContent = s.idn || "Connected";
+  $("vout").textContent = s.vout.toFixed(2);
+  $("iout").textContent = s.iout.toFixed(3);
+  $("pw").textContent = `${s.power.toFixed(2)} W`;
+  $("mode").textContent = s.output ? s.mode : "OFF";
+  $("outputState").textContent = s.output ? "ON" : "OFF";
+  $("out").textContent = s.output
+    ? "Turn output off"
+    : "Turn output on";
+  $("out").className = s.output ? "btn primary danger" : "btn primary";
+
+  put("vin", s.vset.toFixed(2));
+  put("iin", s.iset.toFixed(3));
+  $("vin").max = s.limits.vmax;
+  $("iin").max = s.limits.imax;
+  $("vlab").textContent = `Voltage setpoint (V), max. ${s.limits.vmax}`;
+  $("ilab").textContent = `Current setpoint (A), max. ${s.limits.imax}`;
+
+  for (const k of ["ovp", "ocp", "beep"]) {
+    $(k).checked = s[k];
+    $(k).closest(".flag").classList.toggle("active", s[k]);
+  }
+  const known = (v, digits, unit) => v === null ? "unknown" : `${v.toFixed(digits)} ${unit}`;
+  $("protNote").textContent =
+    `The supply cannot report these thresholds. Last set from this app: OVP ${known(s.ovp_value, 2, "V")}, OCP ${known(s.ocp_value, 3, "A")}.`;
+  document.querySelectorAll("[data-w]").forEach(element => {
+    element.disabled = s.read_only;
+  });
+  $("profileSel").disabled = s.read_only;
+  $("ro").hidden = !s.read_only;
+  syncSettings(s);
+}
+
+async function act(fn) {
+  busy = true;
+  try {
+    render(await fn());
+  } catch (e) {
+    showErr(e.message);
+  } finally {
+    busy = false;
+  }
+}
+
+async function poll() {
+  if (busy) return;
+  busy = true;
+  try {
+    render(await api("/api/state"));
+  } catch (e) {
+    $("dot").className = "connection-dot";
+    $("connectionText").textContent = "Disconnected";
+    showErr(e.message);
+  } finally {
+    busy = false;
+  }
+}
+
+$("setV").onclick = () => act(() => api("/api/set", {
+  voltage: parseFloat($("vin").value)
+}));
+$("setI").onclick = () => act(() => api("/api/set", {
+  current: parseFloat($("iin").value)
+}));
+$("setOvp").onclick = () => act(() => api("/api/protection", {
+  ovp_value: parseFloat($("ovpIn").value)
+}));
+$("setOcp").onclick = () => act(() => api("/api/protection", {
+  ocp_value: parseFloat($("ocpIn").value)
+}));
+$("out").onclick = () => S && act(() => api("/api/output", {
+  on: !S.output
+}));
+$("profileSel").onchange = () => slotAction({
+  action: "switch",
+  slot_id: $("profileSel").value
+});
+$("saveProfile").onclick = () => slotAction({action: "save"});
+$("newProfile").onclick = () => {
+  const name = prompt("Name for the new slot");
+  if (name !== null) slotAction({action: "create", name});
+};
+$("renameProfile").onclick = () => {
+  const current = $("profileSel").selectedOptions[0]?.textContent || "";
+  const name = prompt("Rename active slot", current);
+  if (name !== null) slotAction({
+    action: "rename",
+    slot_id: $("profileSel").value,
+    name
+  });
+};
+$("deleteProfile").onclick = () => {
+  const name = $("profileSel").selectedOptions[0]?.textContent || "this slot";
+  if (confirm(`Delete "${name}"? This cannot be undone.`)) {
+    slotAction({action: "delete", slot_id: $("profileSel").value});
+  }
+};
+
+const enterActions = {
+  vin: "setV",
+  iin: "setI",
+  ovpIn: "setOvp",
+  ocpIn: "setOcp",
+};
+
+document.querySelectorAll("input, select").forEach(field => {
+  field.addEventListener("keydown", event => {
+    if (event.key !== "Enter" || event.repeat || field.disabled) return;
+    event.preventDefault();
+    field.blur();
+
+    if (enterActions[field.id]) {
+      $(enterActions[field.id]).click();
+    } else if (field.type === "checkbox") {
+      field.checked = !field.checked;
+      field.dispatchEvent(new Event("change", {bubbles: true}));
+    } else if (field.tagName === "SELECT") {
+      field.dispatchEvent(new Event("change", {bubbles: true}));
+    }
+  });
+});
+
+for (const k of ["ovp", "ocp", "beep"]) {
+  $(k).onchange = () => act(() => api("/api/flags", {
+    [k]: $(k).checked
+  }));
+}
+
+// ---------- History chart ----------
+const store = {
+  get(key, fallback) {
+    try {
+      const v = localStorage.getItem("ka3005p." + key);
+      return v === null ? fallback : JSON.parse(v);
+    } catch { return fallback; }
+  },
+  set(key, value) {
+    try { localStorage.setItem("ka3005p." + key, JSON.stringify(value)); } catch {}
+  }
+};
+const css = getComputedStyle(document.documentElement);
+const col = {
+  v: css.getPropertyValue("--action").trim(),
+  a: css.getPropertyValue("--warning").trim(),
+  line: css.getPropertyValue("--line").trim(),
+  muted: css.getPropertyValue("--muted").trim()
+};
+const WINDOWS = [15, 30, 60, 120, 300, 600, 1800, 3600];
+const POLLS = [250, 500, 1000, 2000, 5000];
+const SAMPLES = [200, 250, 500, 1000, 2000];
+const msLabel = v => v >= 1000 ? `${v / 1000} s` : `${v} ms`;
+const secLabel = v => v >= 60 ? `${v / 60} min` : `${v} s`;
+let pts = [];        // [unix time, volts, amps], newest last
+let sinceT = 0;      // time of the newest sample the browser already has
+let meta = null;     // last history reply without the points
+let winSec = store.get("win", 60);
+let pollMs = store.get("poll", 1000);
+let histBusy = false;
+let timer = null;
+
+function fillSelect(id, values, current, label) {
+  const sel = $(id);
+  sel.innerHTML = "";
+  for (const v of [...new Set([...values, current])].sort((a, b) => a - b)) {
+    sel.add(new Option(label(v), v));
+  }
+  sel.value = current;
+}
+
+function updateNote() {
+  if (!S) return;
+  let t = `Supply to Pi: every ${msLabel(S.sample_ms)} requested`;
+  if (meta && meta.actual_ms) {
+    t += `, measured ${Math.round(meta.actual_ms)} ms`;
+    if (meta.actual_ms > S.sample_ms * 1.3) t += " (limited by the serial link)";
+  }
+  t += `. Pi to browser: every ${msLabel(pollMs)}. The sampling rate applies to all connected browsers.`;
+  $("rateNote").textContent = t;
+}
+
+function syncSettings(s) {
+  if (document.activeElement !== $("sampSel") && Number($("sampSel").value) !== s.sample_ms) {
+    fillSelect("sampSel", SAMPLES, s.sample_ms, msLabel);
+  }
+  updateNote();
+}
+
+function syncPills() {
+  for (const id of ["showV", "showA"]) {
+    $(id).closest(".flag").classList.toggle("active", $(id).checked);
+  }
+}
+
+function applyMeta(m) {
+  const first = !meta || meta.history_s !== m.history_s;
+  meta = {history_s: m.history_s, sample_ms: m.sample_ms, actual_ms: m.actual_ms};
+  if (first) {
+    const allowed = WINDOWS.filter(w => w <= m.history_s);
+    if (!allowed.includes(winSec)) winSec = allowed.filter(w => w <= winSec).pop() || allowed[0];
+    fillSelect("winSel", allowed, winSec, secLabel);
+  }
+}
+
+function niceStep(max) {
+  const raw = Math.max(max, 1e-9) / 4;
+  const mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const f = raw / mag;
+  return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * mag;
+}
+const fmtTick = v => String(Number(v.toFixed(3)));
+
+function draw() {
+  const cv = $("chart");
+  const w = cv.clientWidth, h = cv.clientHeight;
+  if (!w || !h) return;
+  const dpr = window.devicePixelRatio || 1;
+  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
+    cv.width = Math.round(w * dpr);
+    cv.height = Math.round(h * dpr);
+  }
+  const c = cv.getContext("2d");
+  c.setTransform(dpr, 0, 0, dpr, 0, 0);
+  c.clearRect(0, 0, w, h);
+  const showV = $("showV").checked, showA = $("showA").checked;
+  const padL = showV ? 48 : 20, padR = showA ? 48 : 20, padT = 10, padB = 26;
+  const pw = w - padL - padR, ph = h - padT - padB;
+  if (pw < 40 || ph < 40) return;
+  c.font = "12px system-ui, sans-serif";
+  c.textBaseline = "middle";
+
+  const tEnd = pts.length ? pts[pts.length - 1][0] : 0;
+  const tStart = tEnd - winSec;
+  let k = pts.findIndex(p => p[0] >= tStart);
+  if (k < 0) k = pts.length;
+  const vis = pts.slice(Math.max(0, k - 1));   // one point before the window keeps the line continuous
+  let vMax = 0, aMax = 0;
+  for (const p of vis) {
+    if (p[1] > vMax) vMax = p[1];
+    if (p[2] > aMax) aMax = p[2];
+  }
+  const vStep = niceStep(Math.max(vMax * 1.05, 1)), aStep = niceStep(Math.max(aMax * 1.05, 0.1));
+  const vTop = vStep * 4, aTop = aStep * 4;
+
+  c.lineWidth = 1;
+  for (let i = 0; i <= 4; i++) {
+    const y = padT + ph - (ph * i) / 4;
+    c.strokeStyle = col.line;
+    c.beginPath(); c.moveTo(padL, y); c.lineTo(padL + pw, y); c.stroke();
+    if (showV) { c.textAlign = "right"; c.fillStyle = col.v; c.fillText(`${fmtTick(vStep * i)} V`, padL - 6, y); }
+    if (showA) { c.textAlign = "left"; c.fillStyle = col.a; c.fillText(`${fmtTick(aStep * i)} A`, padL + pw + 6, y); }
+  }
+  const step = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600].find(s => winSec / s <= 6);
+  c.textAlign = "center";
+  for (let s = 0; s <= winSec; s += step) {
+    const x = padL + pw - (s / winSec) * pw;
+    c.globalAlpha = 0.5; c.strokeStyle = col.line;
+    c.beginPath(); c.moveTo(x, padT); c.lineTo(x, padT + ph); c.stroke();
+    c.globalAlpha = 1; c.fillStyle = col.muted;
+    c.fillText(s === 0 ? "now" : `-${s >= 120 && s % 60 === 0 ? s / 60 + " min" : s + " s"}`, x, padT + ph + 14);
+  }
+
+  if (!showV && !showA) {
+    c.fillStyle = col.muted; c.fillText("Select a series above", padL + pw / 2, padT + ph / 2);
+    return;
+  }
+  if (!vis.length) {
+    c.fillStyle = col.muted; c.fillText("Waiting for data...", padL + pw / 2, padT + ph / 2);
+    return;
+  }
+  const gap = Math.max(1, 4 * ((meta && (meta.actual_ms || meta.sample_ms)) || 250) / 1000);
+  const r = Math.min(3, Math.max(1.3, pw / vis.length / 2.2));
+  const list = [];
+  if (showV) list.push([1, vTop, col.v]);
+  if (showA) list.push([2, aTop, col.a]);
+  c.save();
+  c.beginPath(); c.rect(padL, padT, pw, ph); c.clip();
+  for (const [idx, top, color] of list) {
+    const X = p => padL + ((p[0] - tStart) / winSec) * pw;
+    const Y = p => padT + ph - (p[idx] / top) * ph;
+    c.strokeStyle = color; c.fillStyle = color; c.lineWidth = 2; c.lineJoin = "round";
+    c.beginPath();
+    let prev = null;
+    for (const p of vis) {
+      if (prev === null || p[0] - prev > gap) c.moveTo(X(p), Y(p)); else c.lineTo(X(p), Y(p));
+      prev = p[0];
+    }
+    c.stroke();
+    for (const p of vis) { c.beginPath(); c.arc(X(p), Y(p), r, 0, Math.PI * 2); c.fill(); }
+  }
+  c.restore();
+}
+
+async function pollHistory() {
+  if (histBusy) return;
+  histBusy = true;
+  try {
+    const h = await api(`/api/history?since=${sinceT}`);
+    applyMeta(h);
+    if (h.record) onRecord(h.record);
+    if (h.points.length) {
+      pts = pts.concat(h.points);
+      sinceT = pts[pts.length - 1][0];
+      const lim = sinceT - h.history_s - 5;
+      let k = 0;
+      while (k < pts.length && pts[k][0] < lim) k++;
+      if (k) pts = pts.slice(k);
+    }
+    updateNote();
+    draw();
+  } catch (e) {
+    // Connection problems are already shown by poll().
+  } finally {
+    histBusy = false;
+  }
+}
+
+// ---------- Recording (runs on the Pi, the CSV is written there) ----------
+const REC_INTERVALS = [200, 250, 500, 1000, 2000, 5000, 10000, 30000, 60000, 300000];
+const recLabel = v => v >= 60000 ? `${v / 60000} min` : msLabel(v);
+const fmtBytes = n => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`;
+const fmtDur = sec => {
+  sec = Math.round(sec);
+  const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), x = sec % 60;
+  const p = n => String(n).padStart(2, "0");
+  return h ? `${h}:${p(m)}:${p(x)}` : `${m}:${p(x)}`;
+};
+let rec = {active: false};
+let recKey = null;
+
+function syncRecPills() {
+  for (const id of ["recV", "recA"]) $(id).closest(".flag").classList.toggle("active", $(id).checked);
+  $("recBtn").disabled = !rec.active && !$("recV").checked && !$("recA").checked;
+}
+
+function renderRec(r) {
+  rec = r;
+  const on = r.active;
+  $("recBtn").textContent = on ? "Stop recording" : "Start recording";
+  $("recBtn").classList.toggle("danger", on);
+  for (const id of ["recSel", "recV", "recA"]) $(id).disabled = on;
+  if (on) {  // show what the Pi really records with, also on a second device
+    if (Number($("recSel").value) !== r.interval_ms) fillSelect("recSel", REC_INTERVALS, r.interval_ms, recLabel);
+    $("recV").checked = r.voltage;
+    $("recA").checked = r.current;
+  }
+  syncRecPills();
+  let t = "Not recording. The CSV is written on the Pi; the interval is limited by the serial link, and the Pi samples at least this fast while recording.";
+  if (on) {
+    t = `Recording ${r.name}: ${r.rows} rows, ${fmtDur(r.elapsed_s)}, ${fmtBytes(r.bytes)} of ${fmtBytes(r.max_bytes)}.`;
+  } else if (r.name) {
+    t = `Last recording ${r.name}: ${r.rows} rows, ${fmtDur(r.elapsed_s)}, ${fmtBytes(r.bytes)}.`;
+  }
+  $("recNote").textContent = t;
+  if (!on && r.error) $("recErr").textContent = r.error;
+  else if (on) $("recErr").textContent = "";
+}
+
+async function refreshRecFiles() {
+  const d = await api("/api/record/files");
+  const sel = $("recFile"), keep = sel.value;
+  sel.replaceChildren();
+  for (const f of d.files) {
+    const when = new Date(f.mtime * 1000).toLocaleString();
+    sel.add(new Option(`${when} - ${fmtBytes(f.size)}${f.name === d.active ? " (recording)" : ""}`, f.name));
+  }
+  if (!d.files.length) sel.add(new Option("No recordings yet", ""));
+  sel.value = d.files.some(f => f.name === keep) ? keep : (d.files.length ? d.files[0].name : "");
+  $("recDl").disabled = !sel.value;
+}
+
+function onRecord(r) {
+  renderRec(r);
+  const key = `${r.name}|${r.active}`;
+  if (key !== recKey) {
+    recKey = key;
+    refreshRecFiles().catch(() => {});
+  }
+}
+
+async function downloadRec() {
+  const name = $("recFile").value;
+  if (!name) return;
+  const r = await fetch("/api/record/download?name=" + encodeURIComponent(name));
+  if (!r.ok) {
+    if (r.status === 401) lockUi();
+    const j = await r.json().catch(() => ({}));
+    throw new Error(typeof j.detail === "string" ? j.detail : `Error ${r.status}`);
+  }
+  const url = URL.createObjectURL(await r.blob());
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+fillSelect("recSel", REC_INTERVALS, store.get("recMs", 1000), recLabel);
+$("recV").checked = store.get("recV", true);
+$("recA").checked = store.get("recA", true);
+syncRecPills();
+$("recSel").onchange = () => store.set("recMs", Number($("recSel").value));
+for (const id of ["recV", "recA"]) {
+  $(id).onchange = () => { store.set(id, $(id).checked); syncRecPills(); };
+}
+$("recBtn").onclick = async () => {
+  $("recBtn").disabled = true;
+  $("recErr").textContent = "";
+  try {
+    const r = rec.active
+      ? await api("/api/record/stop", {})
+      : await api("/api/record/start", {
+          interval_ms: Number($("recSel").value),
+          voltage: $("recV").checked,
+          current: $("recA").checked
+        });
+    onRecord(r);
+  } catch (e) {
+    $("recErr").textContent = e.message;
+  } finally {
+    syncRecPills();
+  }
+};
+$("recDl").onclick = () => downloadRec().catch(e => { $("recErr").textContent = e.message; });
+
+function tickAll() { if (authed) { poll(); pollHistory(); } }
+function schedule() { clearInterval(timer); timer = setInterval(tickAll, pollMs); }
+
+$("showV").checked = store.get("showV", true);
+$("showA").checked = store.get("showA", true);
+syncPills();
+for (const id of ["showV", "showA"]) {
+  $(id).onchange = () => { store.set(id, $(id).checked); syncPills(); draw(); };
+}
+fillSelect("winSel", [winSec], winSec, secLabel);
+fillSelect("pollSel", POLLS, pollMs, msLabel);
+fillSelect("sampSel", SAMPLES, 250, msLabel);
+$("winSel").onchange = () => { winSec = Number($("winSel").value); store.set("win", winSec); draw(); };
+$("pollSel").onchange = () => {
+  pollMs = Number($("pollSel").value);
+  store.set("poll", pollMs);
+  schedule();
+  updateNote();
+};
+$("sampSel").onchange = () => api("/api/settings", {sample_ms: Number($("sampSel").value)})
+  .then(() => poll()).catch(e => showErr(e.message));
+if (window.ResizeObserver) new ResizeObserver(draw).observe($("chart"));
+else window.addEventListener("resize", draw);
+
+$("loginForm").addEventListener("submit", async ev => {
+  ev.preventDefault();
+  const username = $("loginUser").value;
+  const password = $("loginPass").value;
+  if (!username.trim() || !password) {
+    $("loginErr").textContent = "Enter a username and a password.";
+    return;
+  }
+  const label = $("loginBtn").textContent;
+  $("loginBtn").disabled = true;
+  $("loginBtn").textContent = "Checking...";
+  $("loginErr").textContent = "";
+  try {
+    const r = await fetch("/api/login", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({username, password})
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(typeof j.detail === "string" ? j.detail : `Error ${r.status}`);
+    $("loginUser").value = "";
+    $("loginPass").value = "";
+    enterApp();
+  } catch (e) {
+    $("loginPass").value = "";
+    $("loginErr").textContent = e.message;
+    $("loginPass").focus();
+  } finally {
+    $("loginBtn").disabled = false;
+    $("loginBtn").textContent = label;
+  }
+});
+
+$("logout").onclick = async () => {
+  try { await api("/api/logout", {}); } catch {}
+  lockUi();
+};
+
+loadLogin();
