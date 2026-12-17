@@ -9,7 +9,7 @@ The FastAPI application provides live readings, supply output and protection con
 
   ## ⚠️ Disclaimer & Liability Waiver
 
-  > This project is provided for educational, learning, and personal automation purposes only.
+  > This project is provided for educated and professional use only. Use with knowledge and caution only.
 
   * **No Warranty:** The software is provided "as is", without warranty of any kind, express or implied, regarding its correctness, completeness, functionality, or safety.
   * **Full Personal Responsibility:** Use this software entirely at your own risk. You are solely responsible for how it is configured and operated.
