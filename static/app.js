@@ -1,3 +1,19 @@
+/*
+ * Copyright (C) 2026  Fabsgb (https://github.com/Fabsgb, https://codeberg.org/Fabsgb)
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as
+ * published by the Free Software Foundation, either version 3 of the
+ * License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
 const $ = id => document.getElementById(id);
 let S = null;
 let busy = false;
@@ -112,11 +128,17 @@ function render(s) {
   $("iout").textContent = s.iout.toFixed(3);
   $("pw").textContent = `${s.power.toFixed(2)} W`;
   $("mode").textContent = s.output ? s.mode : "OFF";
+  // Effective limits (--max-voltage / --max-current), not the fixed hardware rating.
+  $("brandFact").textContent = `${s.limits.vmax} V · ${s.limits.imax} A`;
+  $("brandFact").title =
+    s.limits.vmax < s.limits.hw_v || s.limits.imax < s.limits.hw_i
+      ? `Software limit; the hardware allows ${s.limits.hw_v} V / ${s.limits.hw_i} A`
+      : "Hardware range of the supply";
   $("outputState").textContent = s.output ? "ON" : "OFF";
-  $("out").textContent = s.output
-    ? "Turn output off"
-    : "Turn output on";
-  $("out").className = s.output ? "btn primary danger" : "btn primary";
+  for (const id of ["out", "quickOut"]) {
+    $(id).textContent = s.output ? "Turn output off" : "Turn output on";
+    $(id).className = s.output ? "btn primary danger" : "btn primary";
+  }
 
   put("vin", s.vset.toFixed(2));
   put("iin", s.iset.toFixed(3));
@@ -177,7 +199,7 @@ $("setOvp").onclick = () => act(() => api("/api/protection", {
 $("setOcp").onclick = () => act(() => api("/api/protection", {
   ocp_value: parseFloat($("ocpIn").value)
 }));
-$("out").onclick = () => S && act(() => api("/api/output", {
+$("out").onclick = $("quickOut").onclick = () => S && act(() => api("/api/output", {
   on: !S.output
 }));
 $("profileSel").onchange = () => slotAction({

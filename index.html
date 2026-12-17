@@ -1,3 +1,19 @@
+<!--
+ Copyright (C) 2026  Fabsgb (https://github.com/Fabsgb, https://codeberg.org/Fabsgb)
+
+ This program is free software: you can redistribute it and/or modify
+ it under the terms of the GNU Affero General Public License as
+ published by the Free Software Foundation, either version 3 of the
+ License, or (at your option) any later version.
+
+ This program is distributed in the hope that it will be useful,
+ but WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ GNU Affero General Public License for more details.
+
+ You should have received a copy of the GNU Affero General Public License
+ along with this program.  If not, see <https://www.gnu.org/licenses/>.
+-->
 <!doctype html>
 <html lang="en" data-type="product" data-radius="sharp" data-buttons="pill" data-motion="yes">
 <head>
@@ -20,11 +36,11 @@
     <a class="skip-link" href="#top">Skip to content</a>
     <div class="shell wrap topbar-inner">
       <div class="brand">
-        <span class="brand-mark" aria-hidden="true">K5</span>
+          <span class="brand-mark" id="modeMark" role="img" aria-label="Power supply" title="Power supply">PSU</span>
         <div>
-          <h1>KA3005P supply control · 30 V / 5 A</h1>
+          <h1>KA3005P supply control</h1>
           <span class="brand-title-mobile">KA3005P</span>
-          <span class="brand-fact">30 V · 5 A</span>
+          <span class="brand-fact" id="brandFact">-- V · -- A</span>
         </div>
       </div>
       <div class="topbar-right">
@@ -54,7 +70,7 @@
           <div class="state-row"><span>Mode</span><strong id="mode">--</strong></div>
           <div class="state-row"><span>Output</span><strong id="outputState">--</strong></div>
           <div class="state-row"><span>Power</span><strong id="pw">-- W</strong></div>
-          <a class="btn primary" href="#controls">Turn output on</a>
+          <button class="btn primary" id="quickOut" type="button" data-w>Turn output on</button>
         </aside>
       </section>
 
