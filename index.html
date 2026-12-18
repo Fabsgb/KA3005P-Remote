@@ -29,7 +29,7 @@
   <link rel="icon" href="data:,">
   <meta name="description" content="Local web control for the Korad KA3005P bench power supply.">
   <title>KA3005P: Control the bench power supply</title>
-  <link rel="stylesheet" href="/static/app.css?v=__ASSET_VERSION__">
+  <link rel="stylesheet" href="/static/style.css?v=__ASSET_VERSION__">
 </head>
 <body>
   <header class="topbar nav">
@@ -80,9 +80,11 @@
           <div class="flags">
             <label class="flag series-v"><input type="checkbox" id="showV" checked> Voltage</label>
             <label class="flag series-a"><input type="checkbox" id="showA" checked> Current</label>
+            <button class="btn chart-pause" id="chartPause" type="button" aria-pressed="false">Pause chart</button>
           </div>
         </div>
-        <canvas id="chart" role="img" aria-label="Line chart of output voltage and current over time"></canvas>
+        <canvas id="chart" role="img" aria-describedby="chartHint" aria-label="Line chart of output voltage and current over time. Hover a sample to inspect its recorded readings."></canvas>
+        <p class="note chart-hint" id="chartHint">Hover a sample to see its recorded time, voltage and current.</p>
         <div class="opts-grid">
           <div class="field"><label for="winSel">Time window</label><select id="winSel"></select></div>
           <div class="field"><label for="pollSel">Browser refresh</label><select id="pollSel"></select></div>
@@ -196,6 +198,6 @@
     </form>
   </div>
 
-  <script src="/static/app.js?v=__ASSET_VERSION__"></script>
+  <script src="/static/script.js?v=__ASSET_VERSION__"></script>
 </body>
 </html>

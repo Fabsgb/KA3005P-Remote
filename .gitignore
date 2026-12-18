@@ -5,8 +5,9 @@ config.json
 # recordings
 recordings/
 
-# taste-skill cache
+# mcp cache
 .taste-skill/
+.playwright-mcp/
 
 # Logs
 logs

@@ -18,6 +18,7 @@ const $ = id => document.getElementById(id);
 let S = null;
 let busy = false;
 let authed = false;
+let loginLoadId = 0;
 
 function setLocked(locked) {
   $("login").hidden = !locked;
@@ -25,13 +26,16 @@ function setLocked(locked) {
 }
 
 async function loadLogin(message) {
+  const loadId = ++loginLoadId;
   let setup = false, canSetup = true;
   try {
     const a = await (await fetch("/api/auth")).json();
+    if (loadId !== loginLoadId) return;
     if (a.authenticated) { enterApp(); return; }
     setup = a.setup;
     canSetup = a.can_setup;
   } catch {
+    if (loadId !== loginLoadId) return;
     message = message || "Cannot reach the server.";
   }
   $("loginTitle").textContent = setup ? "Create account" : "Log in";
@@ -53,6 +57,7 @@ function lockUi(message) {
 }
 
 function enterApp() {
+  loginLoadId++;
   authed = true;
   setLocked(false);
   showErr("");
@@ -276,14 +281,18 @@ const col = {
   line: css.getPropertyValue("--line").trim(),
   muted: css.getPropertyValue("--muted").trim()
 };
-const WINDOWS = [15, 30, 60, 120, 300, 600, 1800, 3600];
+const WINDOWS = [0, 15, 30, 60, 120, 300, 600, 1800, 3600];
 const POLLS = [250, 500, 1000, 2000, 5000];
 const SAMPLES = [200, 250, 500, 1000, 2000];
 const msLabel = v => v >= 1000 ? `${v / 1000} s` : `${v} ms`;
-const secLabel = v => v >= 60 ? `${v / 60} min` : `${v} s`;
+const secLabel = v => v === 0 ? "Since page opened" : v >= 60 ? `${v / 60} min` : `${v} s`;
+const pageOpenedAt = Date.now() / 1000;
 let pts = [];        // [unix time, volts, amps], newest last
 let sinceT = 0;      // time of the newest sample the browser already has
 let meta = null;     // last history reply without the points
+let hoverX = null;
+let chartPaused = false;
+let pausedPts = null;
 let winSec = store.get("win", 60);
 let pollMs = store.get("poll", 1000);
 let histBusy = false;
@@ -340,6 +349,28 @@ function niceStep(max) {
 }
 const fmtTick = v => String(Number(v.toFixed(3)));
 
+function nearestSample(points, time) {
+  let low = 0, high = points.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (points[mid][0] < time) low = mid + 1;
+    else high = mid;
+  }
+  const before = points[low - 1], after = points[low];
+  if (!before) return after;
+  if (!after) return before;
+  return time - before[0] <= after[0] - time ? before : after;
+}
+
+function sampleTime(time) {
+  return new Date(time * 1000).toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    fractionalSecondDigits: 3
+  });
+}
+
 function draw() {
   const cv = $("chart");
   const w = cv.clientWidth, h = cv.clientHeight;
@@ -359,11 +390,15 @@ function draw() {
   c.font = "12px system-ui, sans-serif";
   c.textBaseline = "middle";
 
-  const tEnd = pts.length ? pts[pts.length - 1][0] : 0;
-  const tStart = tEnd - winSec;
-  let k = pts.findIndex(p => p[0] >= tStart);
-  if (k < 0) k = pts.length;
-  const vis = pts.slice(Math.max(0, k - 1));   // one point before the window keeps the line continuous
+  const chartPts = chartPaused ? pausedPts : pts;
+  const allTime = winSec === 0;
+  const lastTime = chartPts.length ? chartPts[chartPts.length - 1][0] : 0;
+  const tEnd = allTime ? Math.max(lastTime, pageOpenedAt) : lastTime;
+  const tStart = allTime ? pageOpenedAt : tEnd - winSec;
+  const plotSpan = Math.max(tEnd - tStart, 0.001);
+  let k = chartPts.findIndex(p => p[0] >= tStart);
+  if (k < 0) k = chartPts.length;
+  const vis = chartPts.slice(Math.max(0, k - (allTime ? 0 : 1)));
   let vMax = 0, aMax = 0;
   for (const p of vis) {
     if (p[1] > vMax) vMax = p[1];
@@ -380,14 +415,38 @@ function draw() {
     if (showV) { c.textAlign = "right"; c.fillStyle = col.v; c.fillText(`${fmtTick(vStep * i)} V`, padL - 6, y); }
     if (showA) { c.textAlign = "left"; c.fillStyle = col.a; c.fillText(`${fmtTick(aStep * i)} A`, padL + pw + 6, y); }
   }
-  const step = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600].find(s => winSec / s <= 6);
   c.textAlign = "center";
-  for (let s = 0; s <= winSec; s += step) {
-    const x = padL + pw - (s / winSec) * pw;
-    c.globalAlpha = 0.5; c.strokeStyle = col.line;
-    c.beginPath(); c.moveTo(x, padT); c.lineTo(x, padT + ph); c.stroke();
-    c.globalAlpha = 1; c.fillStyle = col.muted;
-    c.fillText(s === 0 ? "now" : `-${s >= 120 && s % 60 === 0 ? s / 60 + " min" : s + " s"}`, x, padT + ph + 14);
+  if (allTime) {
+    const steps = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 14400, 43200, 86400, 604800, 2592000, 31536000];
+    const maxTicks = Math.max(2, Math.floor(pw / 90));
+    const step = steps.find(s => plotSpan / s <= maxTicks)
+      || Math.ceil(plotSpan / maxTicks / 86400) * 86400;
+    const drawTimeTick = (x, label) => {
+      c.globalAlpha = 0.5; c.strokeStyle = col.line;
+      c.beginPath(); c.moveTo(x, padT); c.lineTo(x, padT + ph); c.stroke();
+      c.globalAlpha = 1; c.fillStyle = col.muted;
+      c.fillText(label, x, padT + ph + 14);
+    };
+    const elapsedLabel = seconds => seconds >= 86400 && seconds % 86400 === 0
+      ? `${seconds / 86400} d`
+      : seconds >= 3600 && seconds % 3600 === 0
+        ? `${seconds / 3600} h`
+        : seconds >= 60 && seconds % 60 === 0
+          ? `${seconds / 60} min`
+          : `${seconds} s`;
+    for (let s = 0; s < plotSpan; s += step) {
+      drawTimeTick(padL + (s / plotSpan) * pw, s === 0 ? "opened" : `+${elapsedLabel(s)}`);
+    }
+    drawTimeTick(padL + pw, "now");
+  } else {
+    const step = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600].find(s => plotSpan / s <= 6);
+    for (let s = 0; s <= plotSpan; s += step) {
+      const x = padL + pw - (s / plotSpan) * pw;
+      c.globalAlpha = 0.5; c.strokeStyle = col.line;
+      c.beginPath(); c.moveTo(x, padT); c.lineTo(x, padT + ph); c.stroke();
+      c.globalAlpha = 1; c.fillStyle = col.muted;
+      c.fillText(s === 0 ? "now" : `-${s >= 120 && s % 60 === 0 ? s / 60 + " min" : s + " s"}`, x, padT + ph + 14);
+    }
   }
 
   if (!showV && !showA) {
@@ -406,7 +465,7 @@ function draw() {
   c.save();
   c.beginPath(); c.rect(padL, padT, pw, ph); c.clip();
   for (const [idx, top, color] of list) {
-    const X = p => padL + ((p[0] - tStart) / winSec) * pw;
+    const X = p => padL + ((p[0] - tStart) / plotSpan) * pw;
     const Y = p => padT + ph - (p[idx] / top) * ph;
     c.strokeStyle = color; c.fillStyle = color; c.lineWidth = 2; c.lineJoin = "round";
     c.beginPath();
@@ -419,6 +478,58 @@ function draw() {
     for (const p of vis) { c.beginPath(); c.arc(X(p), Y(p), r, 0, Math.PI * 2); c.fill(); }
   }
   c.restore();
+
+  if (hoverX !== null && hoverX >= padL && hoverX <= padL + pw) {
+    const hoverTime = tStart + ((hoverX - padL) / pw) * plotSpan;
+    const sample = nearestSample(vis, hoverTime);
+    if (sample && sample[0] >= tStart && sample[0] <= tEnd) {
+      const x = padL + ((sample[0] - tStart) / plotSpan) * pw;
+      const tooltipW = Math.min(174, pw), tooltipH = 58, inset = 6;
+      const tooltipX = Math.max(
+        padL,
+        Math.min(x + 10, padL + pw - tooltipW)
+      );
+      const tooltipY = padT + inset;
+      c.save();
+      c.beginPath();
+      c.rect(padL, padT, pw, ph);
+      c.clip();
+      c.strokeStyle = col.muted;
+      c.globalAlpha = 0.65;
+      c.lineWidth = 1;
+      c.beginPath();
+      c.moveTo(x, padT);
+      c.lineTo(x, padT + ph);
+      c.stroke();
+      c.globalAlpha = 1;
+
+      for (const [idx, top, color] of list) {
+        const y = padT + ph - (sample[idx] / top) * ph;
+        c.fillStyle = color;
+        c.beginPath();
+        c.arc(x, y, 4, 0, Math.PI * 2);
+        c.fill();
+      }
+
+      c.fillStyle = "rgba(24, 25, 27, .96)";
+      c.strokeStyle = col.line;
+      c.beginPath();
+      c.roundRect(tooltipX, tooltipY, tooltipW, tooltipH, 4);
+      c.fill();
+      c.stroke();
+      c.textAlign = "left";
+      c.textBaseline = "top";
+      c.font = "11px system-ui, sans-serif";
+      c.fillStyle = col.muted;
+      c.fillText(sampleTime(sample[0]), tooltipX + 8, tooltipY + 6, tooltipW - 16);
+      c.font = "12px system-ui, sans-serif";
+      c.fillStyle = col.v;
+      c.fillText(`Voltage  ${sample[1].toFixed(2)} V`, tooltipX + 8, tooltipY + 23, tooltipW - 16);
+      c.fillStyle = col.a;
+      c.fillText(`Current  ${sample[2].toFixed(3)} A`, tooltipX + 8, tooltipY + 40, tooltipW - 16);
+      c.restore();
+    }
+  }
 }
 
 async function pollHistory() {
@@ -431,7 +542,7 @@ async function pollHistory() {
     if (h.points.length) {
       pts = pts.concat(h.points);
       sinceT = pts[pts.length - 1][0];
-      const lim = sinceT - h.history_s - 5;
+      const lim = Math.min(pageOpenedAt, sinceT - h.history_s - 5);
       let k = 0;
       while (k < pts.length && pts[k][0] < lim) k++;
       if (k) pts = pts.slice(k);
@@ -558,6 +669,14 @@ $("recDl").onclick = () => downloadRec().catch(e => { $("recErr").textContent = 
 function tickAll() { if (authed) { poll(); pollHistory(); } }
 function schedule() { clearInterval(timer); timer = setInterval(tickAll, pollMs); }
 
+$("chartPause").onclick = () => {
+  chartPaused = !chartPaused;
+  pausedPts = chartPaused ? pts.slice() : null;
+  $("chartPause").textContent = chartPaused ? "Resume chart" : "Pause chart";
+  $("chartPause").setAttribute("aria-pressed", String(chartPaused));
+  draw();
+};
+
 $("showV").checked = store.get("showV", true);
 $("showA").checked = store.get("showA", true);
 syncPills();
@@ -576,8 +695,36 @@ $("pollSel").onchange = () => {
 };
 $("sampSel").onchange = () => api("/api/settings", {sample_ms: Number($("sampSel").value)})
   .then(() => poll()).catch(e => showErr(e.message));
+const chart = $("chart");
+chart.addEventListener("pointermove", event => {
+  hoverX = event.offsetX;
+  draw();
+});
+chart.addEventListener("pointerleave", () => {
+  hoverX = null;
+  draw();
+});
 if (window.ResizeObserver) new ResizeObserver(draw).observe($("chart"));
 else window.addEventListener("resize", draw);
+
+function handleLoginEnter(ev) {
+  if (ev.key !== "Enter" || ev.isComposing) return;
+  ev.preventDefault();
+  const username = $("loginUser").value.trim();
+  const password = $("loginPass").value;
+  if (username && password) {
+    $("loginForm").requestSubmit();
+  } else if (ev.currentTarget === $("loginUser")) {
+    $("loginPass").focus();
+  } else if (!username) {
+    $("loginUser").focus();
+  } else {
+    $("loginErr").textContent = "Enter a username and a password.";
+  }
+}
+
+$("loginUser").addEventListener("keydown", handleLoginEnter);
+$("loginPass").addEventListener("keydown", handleLoginEnter);
 
 $("loginForm").addEventListener("submit", async ev => {
   ev.preventDefault();

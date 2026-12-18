@@ -337,6 +337,8 @@ input[type="number"]:focus-visible {
   background: rgba(255, 123, 123, .08);
   color: var(--danger);
 }
+.chart-pause { min-height: 44px; padding: 8px 14px; }
+.chart-pause[aria-pressed="true"] { border-color: var(--warning); color: var(--warning); }
 .chart-panel { padding: 20px 24px 24px; }
 .profile-panel { padding: 20px 24px 24px; }
 .profile-controls {
@@ -358,7 +360,8 @@ input[type="number"]:focus-visible {
   margin-bottom: 12px;
 }
 .chart-head h2 { margin: 0; }
-#chart { display: block; width: 100%; height: 260px; }
+#chart { display: block; width: 100%; height: 260px; cursor: crosshair; }
+.chart-hint { margin-top: 6px; }
 .opts-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -619,7 +622,7 @@ main.wrap > .display-grid {
   width: 100%;
   margin-top: 12px;
 }
-.field label, .chart-head h2, .control-panel h2 {
+.field label, .chart-head h2, .control-panel h2, .profile-panel h2 {
   color: #c4c7cc;
 }
 .control-panel, .chart-panel, .profile-panel { padding: 20px; }
@@ -671,7 +674,7 @@ select:focus-visible {
   background: rgba(255, 74, 31, .09);
   color: #ff8061;
 }
-.chart-head { margin-bottom: 8px; }
+.chart-head { margin-bottom: 8px; padding-top: 12px; }
 #chart { height: 280px; }
 .login-card {
   background: #222427;
@@ -756,6 +759,8 @@ main.wrap > .display-grid {
 main.wrap > .chart-panel {
   grid-column: 1 / span 8;
   min-height: 0;
+  align-self: stretch;
+  padding-bottom: 12px;
 }
 main.wrap > .profile-panel[aria-label="Record to CSV"] {
   grid-column: 9 / -1;
@@ -764,6 +769,9 @@ main.wrap > .profile-panel[aria-label="Record to CSV"] {
 main.wrap > .profile-panel[aria-label="Saved profiles"] {
   grid-column: 1 / span 4;
   min-height: 0;
+  align-self: stretch;
+  padding-top: 16px;
+  padding-bottom: 8px;
 }
 main.wrap > .controls {
   grid-column: 5 / -1;

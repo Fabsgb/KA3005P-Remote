@@ -1093,7 +1093,7 @@ def record_download(name: str):
 def asset_version() -> str:
     """Short hash of the CSS and JS files, so browsers refetch them after a change."""
     h = sha256()
-    for name in ("app.css", "app.js"):
+    for name in ("style.css", "script.js"):
         try:
             st = (STATIC_DIR / name).stat()
         except OSError:
@@ -1507,7 +1507,7 @@ def main():
         a.error("--session-hours must be between 0.1 and 720")
     missing = [
         str(p)
-        for p in (INDEX_PATH, STATIC_DIR / "app.css", STATIC_DIR / "app.js")
+        for p in (INDEX_PATH, STATIC_DIR / "style.css", STATIC_DIR / "script.js")
         if not p.is_file()
     ]
     if missing:
