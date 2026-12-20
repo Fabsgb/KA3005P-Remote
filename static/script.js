@@ -41,7 +41,7 @@ async function loadLogin(message) {
   $("loginTitle").textContent = setup ? "Create account" : "Log in";
   $("loginBtn").textContent = setup ? "Create account" : "Log in";
   $("loginNote").textContent = !setup ? ""
-    : canSetup ? "No account exists yet. The username and password you enter now will create it."
+    : canSetup ? "No account exists yet. The username and password you enter now will create it. The password needs at least 12 characters."
     : "No account exists yet. It can only be created from the Pi itself (localhost), for example through an SSH tunnel.";
   $("loginBtn").disabled = setup && !canSetup;
   $("loginPass").autocomplete = setup ? "new-password" : "current-password";

@@ -54,7 +54,7 @@ from fastapi.responses import (
     StreamingResponse,
 )
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from serial import Serial, SerialException
 from serial.tools import list_ports
 from uvicorn import run as uvicorn_run
@@ -136,6 +136,8 @@ REC: dict = {
     "next_due": 0.0,
     "error": None,
 }
+MAX_BODY_BYTES = 16 * 1024  # every request body is tiny JSON; refuse anything bigger
+PASSWORD_MIN = 12  # characters, enforced when the account is created
 FAIL_FREE = 5  # failed attempts per client IP before the lockout starts
 FAIL_BASE_S = 30
 FAIL_CAP_S = 900
@@ -621,22 +623,27 @@ async def guard(request: Request, call_next):
 
 
 async def check_request(request: Request, call_next):
-    def deny(msg):
-        return JSONResponse({"detail": msg}, status_code=403)
+    def deny(msg, status=403):
+        return JSONResponse({"detail": msg}, status_code=status)
 
     if not CFG["allow_any"]:
         try:
-            ip = ip_address(request.client.host)
-        except (ValueError, AttributeError):
+            ip = ip_address(client_ip(request))
+        except ValueError:
             return deny("Access denied")
-        if ip.version == 6 and ip.ipv4_mapped:
-            ip = ip.ipv4_mapped
         if not any(ip in n for n in CFG["nets"]):
             return deny("IP address not allowed")
         # DNS-rebinding protection: allow IP literals, localhost, or --allow-host
         host = request_host(request)
         if not (is_ip(host) or host == "localhost" or host in CFG["hosts"]):
             return deny("Host header not allowed")
+    # Bound the body size before anything parses it (all bodies are small JSON).
+    if request.method not in ("GET", "HEAD", "OPTIONS"):
+        length = request.headers.get("content-length", "")
+        if not length.isascii() or not length.isdigit():
+            return deny("Content-Length required", 411)
+        if int(length) > MAX_BODY_BYTES:
+            return deny("Request body too large", 413)
     # Require JSON for POST requests so cross-site forms cannot use simple requests.
     if request.method == "POST" and not request.headers.get(
         "content-type", ""
@@ -727,23 +734,51 @@ THROTTLE = Throttle(FAIL_FREE, FAIL_BASE_S, FAIL_CAP_S)
 VERIFIER = PasswordHasher()  # verifies with the parameters stored inside each hash
 
 
-def client_ip(request: Request) -> str:
-    host = request.client.host if request.client else "?"
+def parse_ip(value: str):
+    """Parse an address (IPv4-mapped IPv6 becomes IPv4); None if it is not one."""
     try:
-        ip = ip_address(host)
+        ip = ip_address(value.strip())
     except ValueError:
-        return host
+        return None
     if ip.version == 6 and ip.ipv4_mapped:
         ip = ip.ipv4_mapped
-    return str(ip)
+    return ip
+
+
+def client_ip(request: Request) -> str:
+    """Address of the real client.
+
+    Only when the TCP peer is a trusted proxy (--trusted-proxy) is the address
+    taken from the proxy header (--proxy-header). The header is read from the
+    right, skipping trusted proxies, so entries a client put in front of it are
+    never believed. A direct connection can never set its own address.
+    """
+    host = request.client.host if request.client else "?"
+    peer = parse_ip(host)
+    if peer is None:
+        return host
+    proxies = CFG.get("proxies") or []
+    if proxies and any(peer in n for n in proxies):
+        header = request.headers.get(CFG["proxy_header"], "")
+        for entry in reversed([x for x in header.split(",") if x.strip()]):
+            hop = parse_ip(entry)
+            if hop is None:
+                return "?"  # malformed header from the proxy: fail closed
+            if not any(hop in n for n in proxies):
+                return str(hop)
+        else:
+            # every hop is a trusted proxy: the leftmost is the origin
+            if header.strip():
+                return str(parse_ip(header.split(",")[0]) or peer)
+    return str(peer)
 
 
 def is_local_request(request: Request) -> bool:
     """Return true for a request made on this machine.
 
     The Host check also catches a TLS proxy on the same machine: through it,
-    every client looks like 127.0.0.1, but the Host header carries the external
-    name or address.
+    every client looks like 127.0.0.1 (unless --trusted-proxy is set), but the
+    Host header carries the external name or address.
     """
     if client_ip(request) not in {"127.0.0.1", "::1"}:
         return False
@@ -874,8 +909,8 @@ def drop_session(request: Request) -> None:
 
 
 class LoginBody(Strict):
-    username: str
-    password: str
+    username: str = Field(max_length=256)
+    password: str = Field(max_length=4096)
 
 
 class Empty(Strict):
@@ -901,6 +936,11 @@ def login(b: LoginBody, request: Request):
             "No account exists yet. The first login must come from "
             "the Pi itself (localhost).",
         )
+    username, password = clean_username(b.username), clean_password(b.password)
+    if AUTH is None and len(password) < PASSWORD_MIN:
+        raise HTTPException(
+            422, f"The password must have at least {PASSWORD_MIN} characters"
+        )
     wait = THROTTLE.attempt(ip)
     if wait > 0:
         seconds = ceil(wait)
@@ -909,7 +949,6 @@ def login(b: LoginBody, request: Request):
             f"Too many attempts. Try again in {seconds} s",
             headers={"Retry-After": str(seconds)},
         )
-    username, password = clean_username(b.username), clean_password(b.password)
 
     if not AUTH_LOCK.acquire(timeout=10):
         raise HTTPException(503, "Server busy, try again")
@@ -1411,6 +1450,21 @@ def main():
         help="Disable the IP restriction completely",
     )
     a.add_argument(
+        "--trusted-proxy",
+        action="append",
+        default=[],
+        metavar="NET",
+        help="Address or network of a reverse proxy whose client-address header is "
+        "believed (repeatable, comma-separated allowed; for example 127.0.0.1). "
+        "The IP allowlist and the login lockout then use the real client address",
+    )
+    a.add_argument(
+        "--proxy-header",
+        default="X-Forwarded-For",
+        help="Header in which the trusted proxy puts the client address "
+        "(default X-Forwarded-For; Cloudflare: CF-Connecting-IP; nginx: X-Real-IP)",
+    )
+    a.add_argument(
         "--allow-host",
         action="append",
         default=[],
@@ -1505,6 +1559,18 @@ def main():
         a.error("--record-max-mb must be between 0.1 and 10240")
     if not 0.1 <= o.session_hours <= 720:
         a.error("--session-hours must be between 0.1 and 720")
+    proxies = []
+    try:
+        for chunk in o.trusted_proxy:
+            proxies += [
+                ip_network(x.strip(), strict=False) for x in chunk.split(",") if x.strip()
+            ]
+    except ValueError as e:
+        a.error(f"--trusted-proxy: {e}")
+    if any(n.prefixlen == 0 for n in proxies):
+        a.error("--trusted-proxy must not cover every address (0.0.0.0/0 or ::/0)")
+    if not regex_compile(r"[A-Za-z0-9-]+").fullmatch(o.proxy_header):
+        a.error("--proxy-header is not a valid header name")
     missing = [
         str(p)
         for p in (INDEX_PATH, STATIC_DIR / "style.css", STATIC_DIR / "script.js")
@@ -1555,6 +1621,8 @@ def main():
         allow_any=o.allow_any,
         nets=nets,
         hosts=set(o.allow_host),
+        proxies=proxies,
+        proxy_header=o.proxy_header,
         vmax=o.max_voltage,
         imax=o.max_current,
         read_only=o.read_only,
@@ -1576,6 +1644,19 @@ def main():
             "or a TLS proxy (then add --secure-cookie).",
             level="WARNING",
         )
+    if proxies:
+        log_event(
+            f"Trusted proxies: {', '.join(map(str, proxies))}; client address from "
+            f"{o.proxy_header}. The proxy must overwrite this header, and port "
+            f"{o.http_port} must not be reachable except through it.",
+            level="INFO",
+        )
+        if not (o.ssl_certfile or o.secure_cookie):
+            log_event(
+                "A proxy is trusted but --secure-cookie is not set: the session cookie "
+                "is only marked Secure on direct HTTPS connections.",
+                level="WARNING",
+            )
     if o.allow_any:
         log_event(
             "WARNING: --allow-any allows every reachable network client to control the supply.",
