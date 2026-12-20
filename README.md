@@ -41,6 +41,15 @@ The FastAPI application provides live readings, supply output and protection con
 
 This repository has no dependency manifest or build step. Use a virtual environment and install only the compatible dependencies needed to run `app.py`.
 
+## Tests
+
+Run the test suite from the repository root:
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+
 ## Running
 
 Connect the supply by USB and start the server:
