@@ -286,17 +286,44 @@ const POLLS = [250, 500, 1000, 2000, 5000];
 const SAMPLES = [200, 250, 500, 1000, 2000];
 const msLabel = v => v >= 1000 ? `${v / 1000} s` : `${v} ms`;
 const secLabel = v => v === 0 ? "Since page opened" : v >= 60 ? `${v / 60} min` : `${v} s`;
-const pageOpenedAt = Date.now() / 1000;
+const pageOpenedPerf = performance.now();
+let pageOpenedAt = Date.now() / 1000;
+let chartClock = null;
 let pts = [];        // [unix time, volts, amps], newest last
 let sinceT = 0;      // time of the newest sample the browser already has
 let meta = null;     // last history reply without the points
 let hoverX = null;
+let hoverPinned = false;
+const axisZoom = {voltage: null, current: null, time: null};
+let chartAxes = null;
+let axisDrag = null;
 let chartPaused = false;
 let pausedPts = null;
+let pausedAt = null;
 let winSec = store.get("win", 60);
 let pollMs = store.get("poll", 1000);
 let histBusy = false;
 let timer = null;
+let chartFrame = null;
+let chartFrameTime = 0;
+
+function chartNow() {
+  const perfNow = performance.now();
+  return chartClock
+    ? chartClock.time + (perfNow - chartClock.perf) / 1000
+    : pageOpenedAt + (perfNow - pageOpenedPerf) / 1000;
+}
+
+function syncChartClock(serverTime) {
+  const perfNow = performance.now();
+  if (!chartClock) {
+    pageOpenedAt = serverTime - (perfNow - pageOpenedPerf) / 1000;
+  }
+  const projected = chartClock
+    ? chartClock.time + (perfNow - chartClock.perf) / 1000
+    : serverTime;
+  chartClock = {time: Math.max(projected, serverTime), perf: perfNow};
+}
 
 function fillSelect(id, values, current, label) {
   const sel = $(id);
@@ -392,9 +419,13 @@ function draw() {
 
   const chartPts = chartPaused ? pausedPts : pts;
   const allTime = winSec === 0;
-  const lastTime = chartPts.length ? chartPts[chartPts.length - 1][0] : 0;
-  const tEnd = allTime ? Math.max(lastTime, pageOpenedAt) : lastTime;
-  const tStart = allTime ? pageOpenedAt : tEnd - winSec;
+  const lastTime = chartPts.length ? chartPts[chartPts.length - 1][0] : pageOpenedAt;
+  const autoEnd = chartPaused
+    ? Math.max(lastTime, pausedAt || pageOpenedAt)
+    : Math.max(lastTime, chartNow());
+  const autoStart = allTime ? pageOpenedAt : autoEnd - winSec;
+  const timeRange = axisZoom.time || {min: autoStart, max: autoEnd};
+  const tStart = timeRange.min, tEnd = timeRange.max;
   const plotSpan = Math.max(tEnd - tStart, 0.001);
   let k = chartPts.findIndex(p => p[0] >= tStart);
   if (k < 0) k = chartPts.length;
@@ -405,18 +436,60 @@ function draw() {
     if (p[2] > aMax) aMax = p[2];
   }
   const vStep = niceStep(Math.max(vMax * 1.05, 1)), aStep = niceStep(Math.max(aMax * 1.05, 0.1));
-  const vTop = vStep * 4, aTop = aStep * 4;
+  const vRange = axisZoom.voltage || {min: 0, max: vStep * 4};
+  const aRange = axisZoom.current || {min: 0, max: aStep * 4};
+  chartAxes = {
+    w, h, padL, padR, padT, padB, pw, ph,
+    showV, showA,
+    voltage: vRange,
+    current: aRange,
+    time: timeRange
+  };
 
   c.lineWidth = 1;
   for (let i = 0; i <= 4; i++) {
     const y = padT + ph - (ph * i) / 4;
     c.strokeStyle = col.line;
     c.beginPath(); c.moveTo(padL, y); c.lineTo(padL + pw, y); c.stroke();
-    if (showV) { c.textAlign = "right"; c.fillStyle = col.v; c.fillText(`${fmtTick(vStep * i)} V`, padL - 6, y); }
-    if (showA) { c.textAlign = "left"; c.fillStyle = col.a; c.fillText(`${fmtTick(aStep * i)} A`, padL + pw + 6, y); }
+    if (showV) {
+      const value = axisZoom.voltage
+        ? vRange.min + ((vRange.max - vRange.min) * i) / 4
+        : vStep * i;
+      c.textAlign = "right"; c.fillStyle = col.v; c.fillText(`${fmtTick(value)} V`, padL - 6, y);
+    }
+    if (showA) {
+      const value = axisZoom.current
+        ? aRange.min + ((aRange.max - aRange.min) * i) / 4
+        : aStep * i;
+      c.textAlign = "left"; c.fillStyle = col.a; c.fillText(`${fmtTick(value)} A`, padL + pw + 6, y);
+    }
   }
   c.textAlign = "center";
-  if (allTime) {
+  const elapsedLabel = seconds => seconds >= 86400 && seconds % 86400 === 0
+    ? `${seconds / 86400} d`
+    : seconds >= 3600 && seconds % 3600 === 0
+      ? `${seconds / 3600} h`
+      : seconds >= 60 && seconds % 60 === 0
+        ? `${seconds / 60} min`
+        : `${seconds} s`;
+  if (axisZoom.time) {
+    const steps = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 14400, 43200, 86400, 604800, 2592000, 31536000];
+    const maxTicks = Math.max(2, Math.floor(pw / 90));
+    const step = steps.find(s => plotSpan / s <= maxTicks)
+      || Math.ceil(plotSpan / maxTicks / 86400) * 86400;
+    const drawTimeTick = (x, time) => {
+      c.globalAlpha = 0.5; c.strokeStyle = col.line;
+      c.beginPath(); c.moveTo(x, padT); c.lineTo(x, padT + ph); c.stroke();
+      c.globalAlpha = 1; c.fillStyle = col.muted;
+      const elapsed = Math.max(0, Math.round(time - pageOpenedAt));
+      c.fillText(time <= pageOpenedAt ? "opened" : `+${elapsedLabel(elapsed)}`, x, padT + ph + 14);
+    };
+    const first = Math.ceil(tStart / step) * step;
+    for (let time = first; time < tEnd; time += step) {
+      drawTimeTick(padL + ((time - tStart) / plotSpan) * pw, time);
+    }
+    drawTimeTick(padL + pw, tEnd);
+  } else if (allTime) {
     const steps = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 14400, 43200, 86400, 604800, 2592000, 31536000];
     const maxTicks = Math.max(2, Math.floor(pw / 90));
     const step = steps.find(s => plotSpan / s <= maxTicks)
@@ -427,13 +500,6 @@ function draw() {
       c.globalAlpha = 1; c.fillStyle = col.muted;
       c.fillText(label, x, padT + ph + 14);
     };
-    const elapsedLabel = seconds => seconds >= 86400 && seconds % 86400 === 0
-      ? `${seconds / 86400} d`
-      : seconds >= 3600 && seconds % 3600 === 0
-        ? `${seconds / 3600} h`
-        : seconds >= 60 && seconds % 60 === 0
-          ? `${seconds / 60} min`
-          : `${seconds} s`;
     for (let s = 0; s < plotSpan; s += step) {
       drawTimeTick(padL + (s / plotSpan) * pw, s === 0 ? "opened" : `+${elapsedLabel(s)}`);
     }
@@ -460,13 +526,13 @@ function draw() {
   const gap = Math.max(1, 4 * ((meta && (meta.actual_ms || meta.sample_ms)) || 250) / 1000);
   const r = Math.min(3, Math.max(1.3, pw / vis.length / 2.2));
   const list = [];
-  if (showV) list.push([1, vTop, col.v]);
-  if (showA) list.push([2, aTop, col.a]);
+  if (showV) list.push([1, vRange, col.v]);
+  if (showA) list.push([2, aRange, col.a]);
   c.save();
   c.beginPath(); c.rect(padL, padT, pw, ph); c.clip();
-  for (const [idx, top, color] of list) {
+  for (const [idx, range, color] of list) {
     const X = p => padL + ((p[0] - tStart) / plotSpan) * pw;
-    const Y = p => padT + ph - (p[idx] / top) * ph;
+    const Y = p => padT + ph - ((p[idx] - range.min) / (range.max - range.min)) * ph;
     c.strokeStyle = color; c.fillStyle = color; c.lineWidth = 2; c.lineJoin = "round";
     c.beginPath();
     let prev = null;
@@ -475,6 +541,13 @@ function draw() {
       prev = p[0];
     }
     c.stroke();
+    const latest = chartPts[chartPts.length - 1];
+    if (!chartPaused && latest && latest[0] >= tStart && tEnd > latest[0]) {
+      c.beginPath();
+      c.moveTo(X(latest), Y(latest));
+      c.lineTo(padL + pw, Y(latest));
+      c.stroke();
+    }
     for (const p of vis) { c.beginPath(); c.arc(X(p), Y(p), r, 0, Math.PI * 2); c.fill(); }
   }
   c.restore();
@@ -503,8 +576,8 @@ function draw() {
       c.stroke();
       c.globalAlpha = 1;
 
-      for (const [idx, top, color] of list) {
-        const y = padT + ph - (sample[idx] / top) * ph;
+      for (const [idx, range, color] of list) {
+        const y = padT + ph - ((sample[idx] - range.min) / (range.max - range.min)) * ph;
         c.fillStyle = color;
         c.beginPath();
         c.arc(x, y, 4, 0, Math.PI * 2);
@@ -537,6 +610,7 @@ async function pollHistory() {
   histBusy = true;
   try {
     const h = await api(`/api/history?since=${sinceT}`);
+    if (Number.isFinite(h.server_time)) syncChartClock(h.server_time);
     applyMeta(h);
     if (h.record) onRecord(h.record);
     if (h.points.length) {
@@ -669,11 +743,33 @@ $("recDl").onclick = () => downloadRec().catch(e => { $("recErr").textContent = 
 function tickAll() { if (authed) { poll(); pollHistory(); } }
 function schedule() { clearInterval(timer); timer = setInterval(tickAll, pollMs); }
 
+function animateChart(frameTime) {
+  chartFrame = null;
+  if (chartPaused || document.hidden) return;
+  if (frameTime - chartFrameTime >= 1000 / 30) {
+    chartFrameTime = frameTime;
+    draw();
+  }
+  chartFrame = requestAnimationFrame(animateChart);
+}
+function startChartAnimation() {
+  if (!chartPaused && !document.hidden && chartFrame === null) {
+    chartFrame = requestAnimationFrame(animateChart);
+  }
+}
+function stopChartAnimation() {
+  if (chartFrame !== null) cancelAnimationFrame(chartFrame);
+  chartFrame = null;
+}
+
 $("chartPause").onclick = () => {
   chartPaused = !chartPaused;
   pausedPts = chartPaused ? pts.slice() : null;
+  pausedAt = chartPaused ? chartNow() : null;
   $("chartPause").textContent = chartPaused ? "Resume chart" : "Pause chart";
   $("chartPause").setAttribute("aria-pressed", String(chartPaused));
+  if (chartPaused) stopChartAnimation();
+  else startChartAnimation();
   draw();
 };
 
@@ -696,16 +792,113 @@ $("pollSel").onchange = () => {
 $("sampSel").onchange = () => api("/api/settings", {sample_ms: Number($("sampSel").value)})
   .then(() => poll()).catch(e => showErr(e.message));
 const chart = $("chart");
+function chartPoint(event) {
+  const rect = chart.getBoundingClientRect();
+  return {
+    x: (event.clientX - rect.left) * chart.clientWidth / rect.width,
+    y: (event.clientY - rect.top) * chart.clientHeight / rect.height
+  };
+}
+function chartAxisAt(point) {
+  if (!chartAxes) return null;
+  const {padL, padT, pw, ph, w, h, showV, showA} = chartAxes;
+  if (point.y >= padT && point.y <= padT + ph) {
+    if (showV && point.x >= 0 && point.x < padL) return "voltage";
+    if (showA && point.x > padL + pw && point.x <= w) return "current";
+  }
+  if (point.x >= padL && point.x <= padL + pw && point.y > padT + ph && point.y <= h) {
+    return "time";
+  }
+  return null;
+}
+function setChartCursor(point) {
+  const axis = chartAxisAt(point);
+  chart.style.cursor = axis === "time" ? "ew-resize"
+    : axis ? "ns-resize" : "crosshair";
+}
+chart.addEventListener("mousedown", event => {
+  if (event.button !== 0 || !chartAxes) return;
+  const point = chartPoint(event);
+  const axis = chartAxisAt(point);
+  if (!axis) return;
+  const range = chartAxes[axis];
+  const ratio = axis === "time"
+    ? (point.x - chartAxes.padL) / chartAxes.pw
+    : (point.y - chartAxes.padT) / chartAxes.ph;
+  const anchorValue = axis === "time"
+    ? range.min + ratio * (range.max - range.min)
+    : range.max - ratio * (range.max - range.min);
+  axisDrag = {
+    axis,
+    startX: point.x,
+    startY: point.y,
+    anchorValue,
+    startMin: range.min,
+    startMax: range.max
+  };
+  document.documentElement.classList.add("chart-axis-dragging");
+  event.preventDefault();
+});
+window.addEventListener("mousemove", event => {
+  if (!axisDrag) return;
+  const point = chartPoint(event);
+  const delta = axisDrag.axis === "time"
+    ? point.x - axisDrag.startX
+    : axisDrag.startY - point.y;
+  const scale = Math.exp(Math.max(-20, Math.min(20, -delta * 0.01)));
+  axisZoom[axisDrag.axis] = {
+    min: axisDrag.anchorValue - (axisDrag.anchorValue - axisDrag.startMin) * scale,
+    max: axisDrag.anchorValue + (axisDrag.startMax - axisDrag.anchorValue) * scale
+  };
+  draw();
+  event.preventDefault();
+});
+window.addEventListener("mouseup", () => {
+  if (!axisDrag) return;
+  axisDrag = null;
+  document.documentElement.classList.remove("chart-axis-dragging");
+});
+chart.addEventListener("dblclick", event => {
+  const axis = chartAxisAt(chartPoint(event));
+  if (!axis) return;
+  axisZoom[axis] = null;
+  draw();
+  event.preventDefault();
+});
 chart.addEventListener("pointermove", event => {
-  hoverX = event.offsetX;
+  const point = chartPoint(event);
+  hoverX = point.x;
+  if (!axisDrag) setChartCursor(point);
   draw();
 });
-chart.addEventListener("pointerleave", () => {
+chart.addEventListener("pointerdown", event => {
+  if (event.pointerType !== "touch" || !chartAxes) return;
+  const point = chartPoint(event);
+  const {padL, padT, pw, ph} = chartAxes;
+  hoverPinned = point.x >= padL && point.x <= padL + pw
+    && point.y >= padT && point.y <= padT + ph;
+  hoverX = hoverPinned ? point.x : null;
+  draw();
+});
+document.addEventListener("pointerdown", event => {
+  if (event.pointerType !== "touch" || chart.contains(event.target) || !hoverPinned) return;
+  hoverPinned = false;
   hoverX = null;
   draw();
 });
+chart.addEventListener("pointerleave", () => {
+  if (hoverPinned) return;
+  hoverX = null;
+  if (!axisDrag) chart.style.cursor = "crosshair";
+  draw();
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) stopChartAnimation();
+  else startChartAnimation();
+});
 if (window.ResizeObserver) new ResizeObserver(draw).observe($("chart"));
 else window.addEventListener("resize", draw);
+startChartAnimation();
 
 function handleLoginEnter(ev) {
   if (ev.key !== "Enter" || ev.isComposing) return;

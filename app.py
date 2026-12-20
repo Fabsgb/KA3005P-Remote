@@ -145,7 +145,7 @@ FAIL_CAP_S = 900
 
 def validate_settings(settings: object, source: Path, vmax: float, imax: float) -> dict:
     if not isinstance(settings, dict):
-        raise ValueError(f"Settings in {source} must be a JSON object")
+        raise TypeError(f"Settings in {source} must be a JSON object")
 
     allowed = HARDWARE_SETTINGS | {"sample_ms"}
     unknown = settings.keys() - allowed
@@ -368,8 +368,8 @@ def drop(p: PSU | None = None):
             return
         try:
             _psu.ser.close()
-        except Exception:
-            pass
+        except Exception as e:
+            log_event(f"Error closing serial port: {e}", level="WARNING")
         _psu = None
 
 
@@ -381,6 +381,7 @@ def run(fn):
         drop(p)
         raise HTTPException(503, f"Connection lost: {e}")
     except Bad as e:
+        drop(p)
         raise HTTPException(502, str(e))
 
 
@@ -538,16 +539,20 @@ def sampler() -> None:
     """Background loop: fast V/I samples, full status refresh every --status-ms."""
     last_full = 0.0
     ok = None
-    restored = False
+    configured: PSU | None = None
     while not STOP.is_set():
         t0 = monotonic()
         p = None
         try:
             p = psu()
-            if not restored:
+            if configured is not p:
+                # Confirm the supply is responding before sending profile writes.
+                state(p)
                 restore_settings(p)
-                restored = True
-            if t0 - last_full >= CFG["status_s"]:
+                state(p)
+                last_full = t0
+                configured = p
+            elif t0 - last_full >= CFG["status_s"]:
                 state(p)
                 last_full = t0
             else:
@@ -557,14 +562,14 @@ def sampler() -> None:
             ok = True
         except Exception as e:  # HTTPException from psu(), serial errors, Bad
             msg = e.detail if isinstance(e, HTTPException) else str(e)
-            if isinstance(e, (SerialException, OSError)):
+            if isinstance(e, (SerialException, OSError, Bad)):
                 drop(p)
             with DATA_LOCK:
                 DATA["error"] = msg
             if ok is not False:
                 log_event(f"Sampler: {msg}", level="WARNING")
             ok, last_full = False, 0.0
-            STOP.wait(1.0)
+            STOP.wait(CFG["retry_s"])
             continue
         STOP.wait(max(0.0, sample_period_ms() / 1000 - (monotonic() - t0)))
 
@@ -1172,9 +1177,11 @@ def get_history(since: float = 0.0):
                 break
             out.append([t, v, i])
         actual = DATA["actual_ms"]
+        server_time = time()
     out.reverse()
     return {
         "points": out,
+        "server_time": server_time,
         "sample_ms": CFG["sample_ms"],
         "actual_ms": actual,
         "history_s": CFG["history_s"],
@@ -1434,6 +1441,12 @@ def main():
         help="Pause between commands in seconds",
     )
     a.add_argument(
+        "--retry-seconds",
+        type=float,
+        default=5.0,
+        help="Wait this many seconds before retrying an offline supply (>0, <=3600)",
+    )
+    a.add_argument(
         "--bind",
         default="0.0.0.0",
         help="Address on which the web server listens",
@@ -1553,6 +1566,8 @@ def main():
         )
     if not 250 <= o.status_ms <= 10000:
         a.error("--status-ms must be between 250 and 10000")
+    if not 0 < o.retry_seconds <= 3600:
+        a.error("--retry-seconds must be greater than 0 and at most 3600")
     if not 15 <= o.history_seconds <= 3600:
         a.error("--history-seconds must be between 15 and 3600")
     if not 0.1 <= o.record_max_mb <= 10240:
@@ -1618,6 +1633,7 @@ def main():
         serial=o.serial,
         baud=o.baud,
         gap=o.gap,
+        retry_s=o.retry_seconds,
         allow_any=o.allow_any,
         nets=nets,
         hosts=set(o.allow_host),

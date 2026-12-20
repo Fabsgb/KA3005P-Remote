@@ -2,6 +2,9 @@
 auth.json
 config.json
 
+# Python cache
+__pycache__/
+
 # recordings
 recordings/
 

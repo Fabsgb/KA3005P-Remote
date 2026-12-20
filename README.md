@@ -49,6 +49,7 @@ Run the test suite from the repository root:
 python3 -m unittest discover -s tests -v
 ```
 
+The tests use Python's built-in `unittest` framework and require the application dependencies, including HTTPX for FastAPI's test client. They mock serial hardware and use temporary files, so no power supply or runtime data files are needed.
 
 ## Running
 
@@ -91,6 +92,7 @@ Without TLS, passwords and session cookies travel unencrypted. Use the built-in 
 | `--serial PORT` | Auto-detect | Serial device |
 | `--baud RATE` | `9600` | Serial baud rate |
 | `--gap SECONDS` | `0.06` | Delay between serial commands |
+| `--retry-seconds SECONDS` | `5` | Delay before reconnecting after the supply stops responding |
 | `--bind ADDRESS` | `0.0.0.0` | Web server bind address |
 | `--http-port PORT` | `8000` | Web server port |
 | `--allow NETWORKS` | `192.168.178.0/24,127.0.0.1,::1` | Comma-separated allowed client networks |
