@@ -1,0 +1,10 @@
+argon2-cffi==25.1.0
+colorama==0.4.6
+fastapi==0.165.1
+fuzzy-match==0.0.1
+pydantic==2.14.4
+pyserial==3.5
+uvicorn==0.55.0
+
+# fabs_lib_common and its fabs_lib dependency are available on Github (https://github.com/Fabsgb/rpi5b-projects/tree/main/my-libs) / Codeberg (https://codeberg.org/Fabsgb/rpi5b-projects/src/branch/main/my-libs)
+# and must be made available on PYTHONPATH or vendored into the project.
