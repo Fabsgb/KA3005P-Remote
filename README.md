@@ -28,7 +28,7 @@ The FastAPI application provides live readings, supply output and protection con
 | Supply control | Voltage and current setpoints |
 | Protection | OVP, OCP, beeper, and configurable protection thresholds |
 | Profiles | Named supply settings with automatic active-profile persistence |
-| History | Browser charts backed by cached Pi-side samples |
+| History | Browser charts backed by cached server-side samples |
 | Recordings | Configurable CSV sampling and file downloads |
 | Authentication | Argon2id account setup and login sessions |
 | Network safety | IP allowlists, Host validation, read-only mode, and optional TLS |
@@ -58,7 +58,7 @@ Connect the supply by USB and start the server:
 python3 app.py
 ```
 
-Open `http://localhost:8000` on the server or Raspberry Pi. The serial port is detected automatically.
+Open `http://localhost:8000` on the server host. The serial port is detected automatically.
 
 To select a serial port explicitly:
 

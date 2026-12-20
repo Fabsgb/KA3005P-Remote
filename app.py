@@ -116,7 +116,7 @@ SECURITY_HEADERS = {
     "Referrer-Policy": "no-referrer",
 }
 
-# --- Recording to CSV (runs on the Pi, independent of any browser) ---
+# --- Recording to CSV (runs on the server, independent of any browser) ---
 REC_DIR = Path(__file__).with_name("recordings")
 REC_LOCK = Lock()  # guards REC and every write to the open file
 REC_MAX_BYTES = 50 * 1024 * 1024  # a recording stops by itself at this size
@@ -934,7 +934,7 @@ def login(b: LoginBody, request: Request):
         raise HTTPException(
             403,
             "No account exists yet. The first login must come from "
-            "the Pi itself (localhost).",
+            "the server (localhost).",
         )
     username, password = clean_username(b.username), clean_password(b.password)
     if AUTH is None and len(password) < PASSWORD_MIN:
@@ -1322,7 +1322,7 @@ def manage_slots(b: SlotBody):
 
 @app.post("/api/settings")
 def set_settings(b: SettingsBody):
-    # Only changes how often the Pi polls the supply; nothing is written to the supply.
+    # Only changes how often the server polls the supply; nothing is written to the supply.
     if b.sample_ms is None:
         raise HTTPException(422, "Nothing to set")
     if not 100 <= b.sample_ms <= 5000:
@@ -1531,7 +1531,7 @@ def main():
     a.add_argument(
         "--sample-ms",
         type=int,
-        help="Pi to supply polling interval in ms (100-5000); the serial link limits the real rate",
+        help="Server to supply polling interval in ms (100-5000); the serial link limits the real rate",
     )
     a.add_argument(
         "--status-ms",
@@ -1543,7 +1543,7 @@ def main():
         "--history-seconds",
         type=int,
         default=300,
-        help="History kept on the Pi in seconds (15-3600)",
+        help="History kept on the server in seconds (15-3600)",
     )
     o = a.parse_args()
 
@@ -1635,7 +1635,7 @@ def main():
     if AUTH is None:
         log_event(
             "No account exists yet: the FIRST login creates it, and it is only accepted from "
-            "localhost (open http(s)://localhost:PORT on the Pi, or use an SSH tunnel).",
+            "localhost (open http(s)://localhost:PORT on the server, or use an SSH tunnel).",
             level="WARNING",
         )
     if not (o.ssl_certfile or o.secure_cookie):

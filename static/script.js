@@ -42,7 +42,7 @@ async function loadLogin(message) {
   $("loginBtn").textContent = setup ? "Create account" : "Log in";
   $("loginNote").textContent = !setup ? ""
     : canSetup ? "No account exists yet. The username and password you enter now will create it. The password needs at least 12 characters."
-    : "No account exists yet. It can only be created from the Pi itself (localhost), for example through an SSH tunnel.";
+    : "No account exists yet. It can only be created from the server (localhost), for example through an SSH tunnel.";
   $("loginBtn").disabled = setup && !canSetup;
   $("loginPass").autocomplete = setup ? "new-password" : "current-password";
   $("loginErr").textContent = message || "";
@@ -309,12 +309,12 @@ function fillSelect(id, values, current, label) {
 
 function updateNote() {
   if (!S) return;
-  let t = `Supply to Pi: every ${msLabel(S.sample_ms)} requested`;
+  let t = `Supply polling: every ${msLabel(S.sample_ms)} requested`;
   if (meta && meta.actual_ms) {
     t += `, measured ${Math.round(meta.actual_ms)} ms`;
     if (meta.actual_ms > S.sample_ms * 1.3) t += " (limited by the serial link)";
   }
-  t += `. Pi to browser: every ${msLabel(pollMs)}. The sampling rate applies to all connected browsers.`;
+  t += `. Server to browser: every ${msLabel(pollMs)}. The sampling rate applies to all connected browsers.`;
   $("rateNote").textContent = t;
 }
 
@@ -556,7 +556,7 @@ async function pollHistory() {
   }
 }
 
-// ---------- Recording (runs on the Pi, the CSV is written there) ----------
+// ---------- Recording (runs on the server, the CSV is written there) ----------
 const REC_INTERVALS = [200, 250, 500, 1000, 2000, 5000, 10000, 30000, 60000, 300000];
 const recLabel = v => v >= 60000 ? `${v / 60000} min` : msLabel(v);
 const fmtBytes = n => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`;
@@ -580,13 +580,13 @@ function renderRec(r) {
   $("recBtn").textContent = on ? "Stop recording" : "Start recording";
   $("recBtn").classList.toggle("danger", on);
   for (const id of ["recSel", "recV", "recA"]) $(id).disabled = on;
-  if (on) {  // show what the Pi really records with, also on a second device
+  if (on) {  // show what the server really records with, also on a second device
     if (Number($("recSel").value) !== r.interval_ms) fillSelect("recSel", REC_INTERVALS, r.interval_ms, recLabel);
     $("recV").checked = r.voltage;
     $("recA").checked = r.current;
   }
   syncRecPills();
-  let t = "Not recording. The CSV is written on the Pi; the interval is limited by the serial link, and the Pi samples at least this fast while recording.";
+  let t = "Not recording. The CSV is written on the server; the interval is limited by the serial link, and the server samples at least this fast while recording.";
   if (on) {
     t = `Recording ${r.name}: ${r.rows} rows, ${fmtDur(r.elapsed_s)}, ${fmtBytes(r.bytes)} of ${fmtBytes(r.max_bytes)}.`;
   } else if (r.name) {
