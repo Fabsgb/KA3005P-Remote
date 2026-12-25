@@ -26,7 +26,7 @@ from __future__ import annotations
 from argparse import ArgumentParser
 from collections import deque
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from hashlib import sha256
 from hmac import compare_digest
 from ipaddress import ip_address, ip_network
@@ -49,6 +49,7 @@ from colorama import init
 from fabs_lib_common import log_event
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import (
+    FileResponse,
     HTMLResponse,
     JSONResponse,
     StreamingResponse,
@@ -109,7 +110,8 @@ SECURITY_HEADERS = {
     "Content-Security-Policy": (
         "default-src 'none'; script-src 'self'; style-src 'self'; "
         "font-src 'self'; img-src 'self' data:; connect-src 'self'; "
-        "base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+        "base-uri 'none'; form-action 'self'; frame-ancestors 'none';"
+        "manifest-src 'self';"
     ),
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
@@ -490,7 +492,7 @@ def rec_offer(t: float, v: float, i: float) -> None:
             return
         interval = REC["interval_ms"] / 1000
         REC["next_due"] += (int((t - REC["next_due"]) / interval) + 1) * interval
-        stamp = datetime.fromtimestamp(t, timezone.utc).isoformat(
+        stamp = datetime.fromtimestamp(t, UTC).isoformat(
             timespec="milliseconds"
         )
         cols = [stamp.replace("+00:00", "Z"), f"{t - REC['start']:.3f}"]
@@ -604,7 +606,11 @@ def request_host(request: Request) -> str:
 
 
 def is_public_path(path: str) -> bool:
-    return path == "/" or path in PUBLIC_API or path.startswith(PUBLIC_PREFIXES)
+    return (
+        path in {"/", "/favicon.ico"}
+        or path in PUBLIC_API
+        or path.startswith(PUBLIC_PREFIXES)
+    )
 
 
 @app.middleware("http")
@@ -771,10 +777,9 @@ def client_ip(request: Request) -> str:
                 return "?"  # malformed header from the proxy: fail closed
             if not any(hop in n for n in proxies):
                 return str(hop)
-        else:
-            # every hop is a trusted proxy: the leftmost is the origin
-            if header.strip():
-                return str(parse_ip(header.split(",")[0]) or peer)
+        # every hop is a trusted proxy: the leftmost is the origin
+        if header.strip():
+            return str(parse_ip(header.split(",")[0]) or peer)
     return str(peer)
 
 
@@ -920,6 +925,14 @@ class LoginBody(Strict):
 
 class Empty(Strict):
     pass
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+async def favicon() -> FileResponse:
+    return FileResponse(
+        STATIC_DIR / "icons" / "favicon.ico",
+        media_type="image/x-icon",
+    )
 
 
 @app.get("/api/auth")

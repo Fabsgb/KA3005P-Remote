@@ -749,7 +749,7 @@ select:focus-visible {
 /* Compact instrument dashboard: every control stays close to the live readings. */
 main.wrap {
   grid-template-columns: repeat(12, minmax(0, 1fr));
-  align-items: start;
+  align-items: stretch;
   gap: 12px;
   width: min(1280px, calc(100% - 32px));
   padding-top: 12px;
@@ -796,7 +796,10 @@ main.wrap > section:not(.display-grid) {
 .rec-grid { grid-template-columns: 1fr; gap: 8px; }
 .profile-controls { grid-template-columns: 1fr; }
 .profile-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.controls { gap: 12px; }
+main.wrap > section.controls {
+  align-content: stretch;
+  gap: 12px;
+}
 .control-panel { padding: 16px; }
 
 @media (max-width: 900px) {
@@ -832,11 +835,12 @@ main.wrap > section:not(.display-grid) {
   main.wrap > #err {
     grid-column: 1;
   }
-  .display-grid { grid-template-columns: 1fr; }
+  .display-grid { grid-template-columns: 1fr; gap: 8px; }
   .meter { min-height: 140px; }
   .state { min-height: 0; }
   .state-row { min-height: 38px; }
   .controls { grid-template-columns: 1fr; }
+  main.wrap > section.controls { gap: 8px; }
   .opts-grid { grid-template-columns: 1fr 1fr; }
   .opts-grid .field:last-child { grid-column: 1 / -1; }
   #chart { height: 180px; }
