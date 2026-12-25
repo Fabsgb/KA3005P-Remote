@@ -1,6 +1,8 @@
 # Config and Auth files
 auth.json
 config.json
+*.crt
+*.key
 
 # Python cache
 __pycache__/

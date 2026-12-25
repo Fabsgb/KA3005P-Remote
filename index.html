@@ -196,6 +196,10 @@
         <label for="loginPass">Password</label>
         <input id="loginPass" type="password" autocomplete="current-password" maxlength="1024">
       </div>
+      <div class="field" id="setupField" hidden>
+        <label for="loginSetup">Setup code (see server log)</label>
+        <input id="loginSetup" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="128">
+      </div>
       <button class="btn primary" id="loginBtn" type="submit">Log in</button>
       <p id="loginErr" role="alert"></p>
     </form>

@@ -11,7 +11,9 @@ import sys
 import tempfile
 import types
 import unittest
+from io import StringIO
 from pathlib import Path
+from threading import Thread
 from unittest import mock
 
 # fabs_lib_common is a private library -> stub it if unavailable
@@ -73,8 +75,10 @@ class Base(unittest.TestCase):
         A.CFG.update(self.saved_cfg)
         self.tmp.cleanup()
 
-    def login(self, client=None, user="fabs", pw=PW):
-        return (client or self.c).post("/api/login", json={"username": user, "password": pw})
+    def login(self, client=None, user="fabs", pw=PW, code=None):
+        body = {"username": user, "password": pw,
+                "setup_token": A.SETUP_TOKEN if code is None else code}
+        return (client or self.c).post("/api/login", json=body)
 
 
 class TestLoginAndSession(Base):
@@ -104,6 +108,23 @@ class TestLoginAndSession(Base):
         A.CFG["nets"] = [A.ip_network("192.168.178.0/24"), A.ip_network("127.0.0.0/8")]
         self.assertEqual(self.login(remote).status_code, 403)
         self.assertIsNone(A.AUTH)
+
+    def test_first_login_needs_setup_code(self):
+        for code in ("", "wrong", "ä" * 10):
+            with self.subTest(code=code):
+                self.assertEqual(self.login(code=code).status_code, 403)
+        self.assertIsNone(A.AUTH)
+
+    def test_proxy_looking_like_localhost_cannot_create_account(self):
+        # nginx default: peer and Host are both loopback for a remote client
+        r = self.c.post("/api/login", json={"username": "evil", "password": PW},
+                        headers={"host": "127.0.0.1:8000"})
+        self.assertEqual(r.status_code, 403)
+        self.assertIsNone(A.AUTH)
+
+    def test_setup_code_not_needed_after_setup(self):
+        self.login()
+        self.assertEqual(self.login(code="").status_code, 200)
 
     def test_first_login_creates_account_and_hash_is_argon2(self):
         r = self.login()
@@ -211,6 +232,13 @@ class TestRequestGuard(Base):
         r = self.c.post("/api/logout", content=big,
                         headers={"content-type": "application/json"})
         self.assertEqual(r.status_code, 413)
+
+    def test_transfer_encoding_rejected(self):
+        # chunked framing would override a small Content-Length
+        r = self.c.post("/api/logout", content=b"{}",
+                        headers={"content-type": "application/json",
+                                 "content-length": "2", "transfer-encoding": "chunked"})
+        self.assertEqual(r.status_code, 411)
 
     def test_content_length_must_be_numeric(self):
         r = self.c.post("/api/logout", content=b"{}",
@@ -396,6 +424,90 @@ class TestHardwareLimits(Base):
         self.assertEqual(self.c.post("/api/settings", json={"sample_ms": 500}).status_code, 200)
 
 
+class TestSupplyBehaviour(Base):
+    """Output limits, saved protection thresholds and locking."""
+
+    def setUp(self):
+        super().setUp()
+        self.login()
+        for name, value in (("ACTIVE_SLOT", "default"),
+                            ("SLOTS", {"default": {"name": "Default", "settings": {}}}),
+                            ("SAVED_SETTINGS", {})):
+            p = mock.patch.object(A, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        self.sent = []
+        self.setpoints = {"VSET1?": b"05.00", "ISET1?": b"0.500"}
+
+        def io(cmd, n=0):
+            self.sent.append(cmd)
+            return self.setpoints.get(cmd, b"")
+
+        psu = mock.Mock()
+        psu.io.side_effect = io
+        for p in (
+            mock.patch.object(A, "run", side_effect=lambda fn: fn(psu)),
+            mock.patch.object(A, "state", return_value={"ok": True}),
+            mock.patch.dict(A.PROT, {"ovp": None, "ocp": None}),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def output(self, on):
+        return self.c.post("/api/output", json={"on": on})
+
+    def test_output_on_within_limits(self):
+        self.assertEqual(self.output(True).status_code, 200)
+        self.assertEqual(self.sent[-1], "OUT1")
+
+    def test_output_on_refused_above_limits(self):
+        for limit in ({"vmax": 4.0}, {"imax": 0.4}):
+            with self.subTest(limit=limit):
+                A.CFG.update(vmax=30.0, imax=5.0)
+                A.CFG.update(limit)
+                self.assertEqual(self.output(True).status_code, 422)
+                self.assertNotIn("OUT1", self.sent)
+
+    def test_output_off_always_possible(self):
+        A.CFG["vmax"] = 1.0
+        self.assertEqual(self.output(False).status_code, 200)
+        self.assertEqual(self.sent, ["OUT0"])
+
+    def test_output_on_waits_for_write_lock_but_off_does_not(self):
+        done = []
+        t = Thread(target=lambda: done.append(self.output(True).status_code))
+        with A.WRITE_LOCK:
+            self.assertEqual(self.output(False).status_code, 200)
+            t.start()
+            t.join(0.5)
+            self.assertTrue(t.is_alive())
+            self.assertNotIn("OUT1", self.sent)
+        t.join(5)
+        self.assertEqual(done, [200])
+
+    def test_thresholds_do_not_overwrite_protection_flags(self):
+        self.c.post("/api/flags", json={"ovp": True, "ocp": True})
+        r = self.c.post("/api/protection", json={"ovp_value": 6, "ocp_value": 0.5})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(A.SAVED_SETTINGS,
+                         {"ovp": True, "ocp": True, "ovp_value": 6.0, "ocp_value": 0.5})
+        saved = A.load_slots(A.SETTINGS_PATH, 30, 5)[1]["default"]["settings"]
+        self.assertEqual(saved, A.SAVED_SETTINGS)  # file is valid after a restart
+
+
+class TestStartupTls(unittest.TestCase):
+    def test_refuses_plain_http_on_network_address(self):
+        for bind in ("0.0.0.0", "::", "192.168.178.99"):
+            with self.subTest(bind=bind), \
+                    mock.patch.object(sys, "argv", ["app.py", "--bind", bind]), \
+                    mock.patch.object(sys, "stderr", new_callable=StringIO) as err, \
+                    mock.patch.object(A, "uvicorn_run") as run:
+                with self.assertRaises(SystemExit):
+                    A.main()
+                self.assertIn("Refusing unencrypted HTTP", err.getvalue())
+                run.assert_not_called()
+
+
 class TestSlots(Base):
     def setUp(self):
         super().setUp()
@@ -435,6 +547,10 @@ class TestConfigValidation(unittest.TestCase):
 
     def test_valid_roundtrip(self):
         self.assertEqual(self.v({"voltage": 5.123, "beep": True})["voltage"], 5.12)
+
+    def test_repairs_threshold_stored_as_flag(self):
+        s = self.v({"ocp": 0.5, "ovp": 6})
+        self.assertEqual(s, {"ocp": True, "ocp_value": 0.5, "ovp": True, "ovp_value": 6})
 
     def test_rejects_unknown_keys_and_wrong_types(self):
         for bad in ({"evil": 1}, {"voltage": "5"}, {"voltage": True}, {"beep": 1},

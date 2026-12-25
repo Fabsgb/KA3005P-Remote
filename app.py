@@ -37,7 +37,7 @@ from os import open as os_open
 from pathlib import Path
 from re import compile as regex_compile
 from secrets import token_urlsafe
-from threading import Event, Lock, Thread
+from threading import Event, Lock, RLock, Thread
 from time import gmtime, monotonic, perf_counter, sleep, strftime, time
 from unicodedata import normalize
 from urllib.parse import urlsplit
@@ -66,6 +66,9 @@ CFG: dict = {}
 SETTINGS_PATH = Path(__file__).with_name("config.json")
 SAVED_SETTINGS: dict = {}
 SETTINGS_LOCK = Lock()
+# Held across multi-command supply operations and the matching settings update,
+# so that "output on" or another change cannot slip in between the commands.
+WRITE_LOCK = RLock()
 ACTIVE_SLOT = "default"
 SLOTS: dict = {"default": {"name": "Default", "settings": {}}}
 HARDWARE_SETTINGS = {
@@ -101,6 +104,8 @@ COOKIE = "ka_session"
 SESSIONS: dict[str, float] = {}  # sha256(token) -> expiry (unix time)
 SESSIONS_LOCK = Lock()
 PUBLIC_API = {"/api/auth", "/api/login"}
+# Needed to create the account; printed to the server log while none exists.
+SETUP_TOKEN = token_urlsafe(16)
 # The login page itself needs the page and its assets before anyone is logged in.
 PUBLIC_PREFIXES = ("/static/",)
 INDEX_PATH = Path(__file__).with_name("index.html")
@@ -153,6 +158,16 @@ def validate_settings(settings: object, source: Path, vmax: float, imax: float) 
     unknown = settings.keys() - allowed
     if unknown:
         raise ValueError(f"Unknown settings in {source}: {', '.join(sorted(unknown))}")
+    # Older versions stored a protection threshold under the on/off key.
+    for key in ("ovp", "ocp"):
+        value = settings.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            settings[f"{key}_value"] = value
+            settings[key] = True  # the previous on/off state is lost: protect
+            log_event(
+                f"Repaired {key} in {source}: threshold {value:g}, protection on",
+                level="WARNING",
+            )
     for key, hi, unit, decimals in (
         ("voltage", vmax, "V", 2),
         ("current", imax, "A", 3),
@@ -303,10 +318,11 @@ def apply_settings(p: PSU, settings: dict, turn_off: bool = False) -> None:
 
 def restore_settings(p: PSU) -> None:
     """Reapply the active profile once at startup, leaving the output disabled."""
-    with SETTINGS_LOCK:
-        settings = dict(SAVED_SETTINGS)
-    if not CFG["read_only"]:
-        apply_settings(p, settings)
+    with WRITE_LOCK:
+        with SETTINGS_LOCK:
+            settings = dict(SAVED_SETTINGS)
+        if not CFG["read_only"]:
+            apply_settings(p, settings)
 
 
 class Bad(Exception):
@@ -649,6 +665,9 @@ async def check_request(request: Request, call_next):
         if not (is_ip(host) or host == "localhost" or host in CFG["hosts"]):
             return deny("Host header not allowed")
     # Bound the body size before anything parses it (all bodies are small JSON).
+    # Chunked framing overrides Content-Length, so it must be refused outright.
+    if "transfer-encoding" in request.headers:
+        return deny("Transfer-Encoding not supported", 411)
     if request.method not in ("GET", "HEAD", "OPTIONS"):
         length = request.headers.get("content-length", "")
         if not length.isascii() or not length.isdigit():
@@ -784,11 +803,11 @@ def client_ip(request: Request) -> str:
 
 
 def is_local_request(request: Request) -> bool:
-    """Return true for a request made on this machine.
+    """Return true if the request appears to come from this machine.
 
-    The Host check also catches a TLS proxy on the same machine: through it,
-    every client looks like 127.0.0.1 (unless --trusted-proxy is set), but the
-    Host header carries the external name or address.
+    This is not proof: a reverse proxy on the same machine can make remote
+    clients look exactly like this (nginx does so by default). Account creation
+    therefore also requires SETUP_TOKEN.
     """
     if client_ip(request) not in {"127.0.0.1", "::1"}:
         return False
@@ -921,6 +940,7 @@ def drop_session(request: Request) -> None:
 class LoginBody(Strict):
     username: str = Field(max_length=256)
     password: str = Field(max_length=4096)
+    setup_token: str = Field(default="", max_length=128)
 
 
 class Empty(Strict):
@@ -954,6 +974,10 @@ def login(b: LoginBody, request: Request):
             "No account exists yet. The first login must come from "
             "the server (localhost).",
         )
+    if AUTH is None and not compare_digest(
+        b.setup_token.strip().encode(), SETUP_TOKEN.encode()
+    ):
+        raise HTTPException(403, "Wrong setup code (see the server log)")
     username, password = clean_username(b.username), clean_password(b.password)
     if AUTH is None and len(password) < PASSWORD_MIN:
         raise HTTPException(
@@ -1235,6 +1259,11 @@ def get_slots():
 
 @app.post("/api/slots")
 def manage_slots(b: SlotBody):
+    with WRITE_LOCK:
+        return change_slots(b)
+
+
+def change_slots(b: SlotBody) -> dict:
     if b.action not in {"create", "rename", "switch", "save", "delete"}:
         raise HTTPException(
             422, "action must be create, rename, switch, save, or delete"
@@ -1347,8 +1376,9 @@ def set_settings(b: SettingsBody):
         raise HTTPException(422, "Nothing to set")
     if not 100 <= b.sample_ms <= 5000:
         raise HTTPException(422, "sample_ms: allowed range is 100 to 5000")
-    save_settings(sample_ms=b.sample_ms)
-    CFG["sample_ms"] = b.sample_ms
+    with WRITE_LOCK:
+        save_settings(sample_ms=b.sample_ms)
+        CFG["sample_ms"] = b.sample_ms
     return {"sample_ms": CFG["sample_ms"]}
 
 
@@ -1367,23 +1397,41 @@ def set_values(b: SetBody):
             p.io(c)
         return state(p)
 
-    result = run(go)
     updates = {}
     if b.voltage is not None:
         updates["voltage"] = checked("Voltage", b.voltage, CFG["vmax"], "V", 2)
     if b.current is not None:
         updates["current"] = checked("Current", b.current, CFG["imax"], "A", 3)
-    save_settings(**updates)
+    with WRITE_LOCK:
+        result = run(go)
+        save_settings(**updates)
     return result
 
 
 @app.post("/api/output", dependencies=[Depends(writable)])
 def set_output(b: OutBody):
-    def go(p):
-        p.io("OUT1" if b.on else "OUT0")
+    def switch_off(p):
+        p.io("OUT0")
         return state(p)
 
-    return run(go)
+    def switch_on(p):
+        # The supply may still hold setpoints from the front panel or an earlier
+        # run, so check what it really has before energizing the output.
+        vset, iset = num(p.io("VSET1?", 5)), num(p.io("ISET1?", 5))
+        if vset > CFG["vmax"] or iset > CFG["imax"]:
+            raise HTTPException(
+                422,
+                f"Output stays off: the supply is set to {vset:.2f} V / {iset:.3f} A, "
+                f"above the software limit of {CFG['vmax']:g} V / {CFG['imax']:g} A. "
+                "Set lower values first.",
+            )
+        p.io("OUT1")
+        return state(p)
+
+    if not b.on:
+        return run(switch_off)  # switching off never waits for other operations
+    with WRITE_LOCK:
+        return run(switch_on)
 
 
 @app.post("/api/flags", dependencies=[Depends(writable)])
@@ -1397,10 +1445,11 @@ def set_flags(b: FlagBody):
             p.io(c)
         return state(p)
 
-    result = run(go)
-    save_settings(
-        **{key: value for key, value in b.model_dump().items() if value is not None}
-    )
+    with WRITE_LOCK:
+        result = run(go)
+        save_settings(
+            **{key: value for key, value in b.model_dump().items() if value is not None}
+        )
     return result
 
 
@@ -1423,8 +1472,10 @@ def set_protection(b: ProtBody):
             PROT[key] = val
         return state(p)
 
-    result = run(go)
-    save_settings(**{key: value for _, key, value in cmds})
+    with WRITE_LOCK:
+        result = run(go)
+        # "ovp"/"ocp" are the on/off flags; thresholds have their own keys.
+        save_settings(**{f"{key}_value": value for _, key, value in cmds})
     return result
 
 
@@ -1555,6 +1606,12 @@ def main():
         help="Always mark the session cookie Secure (use behind a TLS-terminating proxy)",
     )
     a.add_argument(
+        "--allow-http",
+        action="store_true",
+        help="Permit unencrypted HTTP on a non-loopback --bind address "
+        "(password and session cookie can be sniffed)",
+    )
+    a.add_argument(
         "--sample-ms",
         type=int,
         help="Server to supply polling interval in ms (100-5000); the serial link limits the real rate",
@@ -1613,6 +1670,14 @@ def main():
         )
     if bool(o.ssl_certfile) != bool(o.ssl_keyfile):
         a.error("--ssl-certfile and --ssl-keyfile must be given together")
+    bind_ip = parse_ip(o.bind)
+    loopback = o.bind == "localhost" or (bind_ip is not None and bind_ip.is_loopback)
+    if not (loopback or o.ssl_certfile or o.allow_http):
+        a.error(
+            f"Refusing unencrypted HTTP on {o.bind}. Use --ssl-certfile/--ssl-keyfile, "
+            "or --bind 127.0.0.1 behind a TLS proxy (with --secure-cookie), "
+            "or accept the risk with --allow-http"
+        )
     try:
         nets = [
             ip_network(x.strip(), strict=False) for x in o.allow.split(",") if x.strip()
@@ -1667,6 +1732,7 @@ def main():
             "localhost (open http(s)://localhost:PORT on the server, or use an SSH tunnel).",
             level="WARNING",
         )
+        log_event(f"Setup code: {SETUP_TOKEN}", level="WARNING")
     if not (o.ssl_certfile or o.secure_cookie):
         log_event(
             "No TLS: password and session cookie travel unencrypted. Use --ssl-certfile/--ssl-keyfile "

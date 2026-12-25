@@ -44,6 +44,9 @@ async function loadLogin(message) {
     : canSetup ? "No account exists yet. The username and password you enter now will create it. The password needs at least 12 characters."
     : "No account exists yet. It can only be created from the server (localhost), for example through an SSH tunnel.";
   $("loginBtn").disabled = setup && !canSetup;
+  const needsCode = setup && canSetup;
+  $("setupField").hidden = !needsCode;
+  $("setupField").style.display = needsCode ? "" : "none";  // in case CSS overrides [hidden]
   $("loginPass").autocomplete = setup ? "new-password" : "current-password";
   $("loginErr").textContent = message || "";
   setLocked(true);
@@ -918,6 +921,7 @@ function handleLoginEnter(ev) {
 
 $("loginUser").addEventListener("keydown", handleLoginEnter);
 $("loginPass").addEventListener("keydown", handleLoginEnter);
+$("loginSetup").addEventListener("keydown", handleLoginEnter);
 
 $("loginForm").addEventListener("submit", async ev => {
   ev.preventDefault();
@@ -925,6 +929,12 @@ $("loginForm").addEventListener("submit", async ev => {
   const password = $("loginPass").value;
   if (!username.trim() || !password) {
     $("loginErr").textContent = "Enter a username and a password.";
+    return;
+  }
+  const setup_token = $("loginSetup").value.trim();
+  if (!$("setupField").hidden && !setup_token) {
+    $("loginErr").textContent = "Enter the setup code from the server log.";
+    $("loginSetup").focus();
     return;
   }
   const label = $("loginBtn").textContent;
@@ -935,12 +945,13 @@ $("loginForm").addEventListener("submit", async ev => {
     const r = await fetch("/api/login", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({username, password})
+      body: JSON.stringify({username, password, setup_token})
     });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(typeof j.detail === "string" ? j.detail : `Error ${r.status}`);
     $("loginUser").value = "";
     $("loginPass").value = "";
+    $("loginSetup").value = "";
     enterApp();
   } catch (e) {
     $("loginPass").value = "";
