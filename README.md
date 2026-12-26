@@ -2,7 +2,7 @@
 
 Local web control and monitoring for a Korad KA3005P bench power supply over USB serial.
 
-The FastAPI application provides live readings, supply output and protection controls, named profiles, in-memory history, CSV recordings, and login-protected access.
+The FastAPI application provides live readings, supply output and protection controls, named save slots, in-memory history, CSV recordings, and login-protected access.
 
 <details>
   <summary><b>DISCLAIMER</b></summary>
@@ -27,7 +27,7 @@ The FastAPI application provides live readings, supply output and protection con
 | Live monitoring | Voltage, current, power, mode, and output state |
 | Supply control | Voltage and current setpoints |
 | Protection | OVP, OCP, beeper, and configurable protection thresholds |
-| Profiles | Named supply settings with automatic active-profile persistence |
+| Save slots | Named supply settings with automatic active-slot persistence |
 | History | Browser charts backed by cached server-side samples |
 | Recordings | Configurable CSV sampling and file downloads |
 | Authentication | Argon2id account setup and login sessions |
@@ -37,9 +37,19 @@ The FastAPI application provides live readings, supply output and protection con
 
 - Python 3
 - A Korad KA3005P-compatible serial connection
-- The Python packages imported by `app.py`: FastAPI, Uvicorn, PySerial, argon2-cffi, Colorama, Pydantic, and `fabs_lib_common`
+- The packages listed in `requirements.txt`: FastAPI, Uvicorn, PySerial, argon2-cffi, Colorama, Pydantic, and `fuzzy-match`
+- `fabs_lib_common`, which supplies the application logging function
 
-This repository has no dependency manifest or build step. Use a virtual environment and install only the compatible dependencies needed to run `app.py`.
+Use a virtual environment and install the application dependencies:
+
+```bash
+python3 -m pip install -r requirements.txt
+python3 -m pip install httpx
+```
+
+`fabs_lib_common` must be available on `PYTHONPATH` or vendored into the project.
+
+There is no separate build step.
 
 ## Tests
 
@@ -81,6 +91,8 @@ If `auth.json` does not exist, the first login creates the account. Initial setu
 - Open `http://localhost:8000` on the server itself, or
 - Use an SSH tunnel to connect `localhost:8000` to the server.
 
+The server prints a one-time setup code to its log. Enter that code together with the initial username and password.
+
 After setup, the account is stored as an Argon2id password hash in `auth.json` by default.
 
 Without TLS, passwords and session cookies travel unencrypted. Use the built-in HTTPS options or a TLS-terminating reverse proxy on a network that can reach the server.
@@ -97,6 +109,8 @@ Without TLS, passwords and session cookies travel unencrypted. Use the built-in 
 | `--http-port PORT` | `8000` | Web server port |
 | `--allow NETWORKS` | `192.168.178.0/24,127.0.0.1,::1` | Comma-separated allowed client networks |
 | `--allow-any` | Off | Allow clients from every network |
+| `--trusted-proxy NET` | None | Trusted reverse-proxy address or network; repeat or separate with commas |
+| `--proxy-header NAME` | `X-Forwarded-For` | Header containing the real client address from a trusted proxy |
 | `--allow-host NAME` | None | Add an allowed `Host` header name |
 | `--max-voltage VOLTS` | `30` | Software voltage limit |
 | `--max-current AMPS` | `5` | Software current limit |
@@ -109,6 +123,7 @@ Without TLS, passwords and session cookies travel unencrypted. Use the built-in 
 | `--ssl-certfile FILE` | None | TLS certificate PEM |
 | `--ssl-keyfile FILE` | None | TLS private key PEM |
 | `--secure-cookie` | Off | Always mark session cookies `Secure` |
+| `--allow-http` | Off | Permit unencrypted HTTP on a non-loopback bind address |
 | `--sample-ms MS` | Profile/config value or `250` | Supply polling interval |
 | `--status-ms MS` | `1000` | Setpoint and status polling interval |
 | `--history-seconds SECONDS` | `300` | In-memory history duration |
@@ -148,8 +163,11 @@ python3 app.py \
 For TLS termination by a reverse proxy:
 
 ```bash
-python3 app.py --secure-cookie
+python3 app.py --bind 127.0.0.1 --secure-cookie \
+  --trusted-proxy 127.0.0.1
 ```
+
+The proxy must overwrite the configured client-address header. Configure `--proxy-header` if the proxy uses a header other than `X-Forwarded-For`, and keep the direct web port unreachable except through the proxy.
 
 ## CSV recordings
 
@@ -161,12 +179,12 @@ A recording stops automatically at `--record-max-mb`. The configured size must b
 
 | Path | Purpose |
 | --- | --- |
-| `app.py` | FastAPI application, CLI, serial I/O, authentication, profiles, and recording |
+| `app.py` | FastAPI application, CLI, serial I/O, authentication, save slots, and recording |
 | `index.html` | Web interface markup |
-| `static/app.js` | Browser API calls and UI behavior |
-| `static/app.css` | Interface styles |
+| `static/script.js` | Browser API calls and UI behavior |
+| `static/style.css` | Interface styles |
 | `static/fonts/` | Locally hosted fonts |
-| `config.json` | Active profile and named supply settings |
+| `config.json` | Active save slot and named supply settings |
 | `auth.json` | Runtime account credentials |
 | `recordings/` | CSV data recordings |
 
