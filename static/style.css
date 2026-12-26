@@ -514,6 +514,8 @@ select:focus-visible { outline: 2px solid var(--action); outline-offset: 2px; }
   padding: 8px 12px;
 }
 .login input:focus-visible { outline: 2px solid var(--action); outline-offset: 2px; }
+.password-input-row { position: relative; margin-top: 6px; }
+.login .password-input-row input { margin-top: 0; padding-right: 44px; }
 #loginErr { min-height: 20px; margin: 0; color: var(--danger); font-size: 14px; }
 @media (max-width: 420px) {
   .topbar-right { gap: 8px; }
@@ -876,6 +878,41 @@ main.wrap > section.controls {
 .brand-mark {
   transition: color 0.2s, border-color 0.2s;
 }
+.password-toggle {
+  position: absolute;
+  top: 50%;
+  right: 8px;
+  display: grid;
+  width: 32px;
+  height: 32px;
+  min-height: 0;
+  padding: 0;
+  place-items: center;
+  transform: translateY(-50%);
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #c4c7cc;
+}
+.password-toggle:hover,
+.password-toggle:active { transform: translateY(-50%); border: 0; background: transparent; }
+.password-toggle:focus-visible { outline: 2px solid var(--action); outline-offset: 2px; }
+.password-toggle svg {
+  position: absolute;
+  inset: 6px;
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+  transition: opacity 140ms ease, transform 180ms ease;
+}
+#passwordEyeOpen { opacity: 0; transform: scale(.82); }
+#passwordEyeClosed { opacity: 1; transform: rotate(180deg) scale(1); }
+.password-toggle[aria-pressed="true"] #passwordEyeOpen { opacity: 1; transform: scale(1); }
+.password-toggle[aria-pressed="true"] #passwordEyeClosed { opacity: 0; transform: rotate(180deg) scale(.82); }
 @media (max-width: 420px) {
   .brand-mark { font-size: 11px; }
 }

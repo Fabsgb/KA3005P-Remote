@@ -194,7 +194,18 @@
       </div>
       <div class="field">
         <label for="loginPass">Password</label>
-        <input id="loginPass" type="password" autocomplete="current-password" maxlength="1024">
+        <div class="password-input-row">
+          <input id="loginPass" type="password" autocomplete="current-password" maxlength="1024">
+          <button class="password-toggle" id="togglePassword" type="button" aria-label="Show password" aria-pressed="false">
+            <svg id="passwordEyeOpen" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"></path>
+              <circle cx="12" cy="12" r="3"></circle>
+            </svg>
+            <svg id="passwordEyeClosed" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M3 14c2.2-3 5.2-4.5 9-4.5s6.8 1.5 9 4.5"></path>
+            </svg>
+          </button>
+        </div>
       </div>
       <div class="field" id="setupField" hidden>
         <label for="loginSetup">Setup code (see server log)</label>

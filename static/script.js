@@ -48,9 +48,16 @@ async function loadLogin(message) {
   $("setupField").hidden = !needsCode;
   $("setupField").style.display = needsCode ? "" : "none";  // in case CSS overrides [hidden]
   $("loginPass").autocomplete = setup ? "new-password" : "current-password";
+  setPasswordVisibility(false);
   $("loginErr").textContent = message || "";
   setLocked(true);
   $("loginUser").focus();
+}
+
+function setPasswordVisibility(visible) {
+  $("loginPass").type = visible ? "text" : "password";
+  $("togglePassword").setAttribute("aria-label", visible ? "Hide password" : "Show password");
+  $("togglePassword").setAttribute("aria-pressed", String(visible));
 }
 
 function lockUi(message) {
@@ -922,6 +929,9 @@ function handleLoginEnter(ev) {
 $("loginUser").addEventListener("keydown", handleLoginEnter);
 $("loginPass").addEventListener("keydown", handleLoginEnter);
 $("loginSetup").addEventListener("keydown", handleLoginEnter);
+$("togglePassword").addEventListener("click", () => {
+  setPasswordVisibility($("loginPass").type === "password");
+});
 
 $("loginForm").addEventListener("submit", async ev => {
   ev.preventDefault();
@@ -952,9 +962,11 @@ $("loginForm").addEventListener("submit", async ev => {
     $("loginUser").value = "";
     $("loginPass").value = "";
     $("loginSetup").value = "";
+    setPasswordVisibility(false);
     enterApp();
   } catch (e) {
     $("loginPass").value = "";
+    setPasswordVisibility(false);
     $("loginErr").textContent = e.message;
     $("loginPass").focus();
   } finally {
