@@ -25,10 +25,11 @@
 ## Optional agent tooling
 
 - MCP servers, language servers (LSP), and Copilot skills are optional assistant/IDE tooling, not application dependencies. Use an already available relevant tool when possible; do not add project configuration or install anything just because a tool is unavailable.
+- For browser-platform behavior or compatibility questions about this UI, use the MDN MCP server when available: search for the relevant feature, read its MDN documentation as needed, and query Browser Compatibility Data for the actual HTML, CSS, or JavaScript features used. Report important browser/version caveats; MDN data does not replace testing the rendered app.
 - If a missing tool would materially help, explain what it enables and ask the user before installing packages, downloading or running setup code, changing server/skill configuration, or editing any files for setup. Confirm whether the configuration should be personal to the user's Copilot/IDE or shared in this repository before making changes.
 - After approval, use the current official setup instructions for the user's specific Copilot client and environment; MCP, LSP, and skills have different setup paths. Avoid guessing configuration formats or placing machine-specific settings in the repository. Verify the tool is available after setup.
 - If setup is not available from the current session, tell the user which tool is needed, why, and provide the applicable official installation/configuration steps for their client. Ask them to enable it and retry; do not silently substitute unrelated tools or claim it is installed.
-- For this web UI, Playwright can help with browser checks. Pyright can help with Python code intelligence. There is no repository-configured MCP server, LSP, or skill requirement.
+- For this web UI, Playwright can help with browser checks. Pyright can help with Python code intelligence. MDN can help with web-platform documentation and compatibility. These are optional; there is no repository-configured MCP server, LSP, or skill requirement.
 
 If you notice that the `README.md` is outdated, due to changes to the project, update only the nesecary part and keep the old style, while ensuring that it is up-to-date.
 
