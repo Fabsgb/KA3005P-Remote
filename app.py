@@ -113,7 +113,7 @@ STATIC_DIR = Path(__file__).with_name("static")
 # Everything is served from this origin: no inline script or style, no third parties.
 SECURITY_HEADERS = {
     "Content-Security-Policy": (
-        "default-src 'none'; script-src 'self'; style-src 'self'; "
+        "default-src 'none'; object-src 'none'; script-src 'self'; style-src 'self'; "
         "font-src 'self'; img-src 'self' data:; connect-src 'self'; "
         "base-uri 'none'; form-action 'self'; frame-ancestors 'none';"
         "manifest-src 'self';"

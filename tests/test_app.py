@@ -215,6 +215,8 @@ class TestRequestGuard(Base):
 
     def test_csp_has_no_unsafe_inline_or_eval(self):
         csp = A.SECURITY_HEADERS["Content-Security-Policy"]
+        self.assertIn("object-src 'none'", csp)
+        self.assertIn("script-src 'self'", csp)
         self.assertNotIn("unsafe-inline", csp)
         self.assertNotIn("unsafe-eval", csp)
         self.assertNotIn("*", csp)
