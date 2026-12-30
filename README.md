@@ -71,6 +71,8 @@ python3 app.py
 
 Open `http://localhost:8000` on the server host. The serial port is detected automatically.
 
+At startup, the app reads the supply's actual voltage/current setpoints and output state without changing them. It restores saved protection thresholds and beeper settings, and leaves the output state unchanged. Switching profiles applies their saved settings without turning the output off.
+
 To select a serial port explicitly:
 
 ```bash
@@ -97,6 +99,8 @@ After setup, the account is stored as an Argon2id password hash in `auth.json` b
 
 Without TLS, passwords and session cookies travel unencrypted. Use the built-in HTTPS options or a TLS-terminating reverse proxy on a network that can reach the server.
 
+For a trusted, isolated network, `--no-login` disables account authentication. Every client passing the IP restrictions can control the supply, so do not use it on an untrusted network.
+
 ## Command-line options
 
 | Option | Default | Purpose |
@@ -117,6 +121,7 @@ Without TLS, passwords and session cookies travel unencrypted. Use the built-in 
 | `--read-only` | Off | Disable all supply changes |
 | `--config FILE` | `config.json` | Supply profile file |
 | `--auth-file FILE` | `auth.json` | Account credential file |
+| `--no-login` | Off | Disable login authentication; use only on a trusted network |
 | `--record-dir DIRECTORY` | `recordings` | CSV recording directory |
 | `--record-max-mb MB` | `50` | Maximum size of one recording |
 | `--session-hours HOURS` | `12` | Login session lifetime |

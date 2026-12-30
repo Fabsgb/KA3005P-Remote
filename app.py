@@ -48,6 +48,7 @@ from argon2.exceptions import InvalidHashError, VerificationError
 from colorama import init
 from fabs_lib_common import log_event
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import (
     FileResponse,
     HTMLResponse,
@@ -81,7 +82,7 @@ HARDWARE_SETTINGS = {
     "beep",
 }
 CONFIG_MISSING = object()
-# The serial syntax cannot query OVP/OCP values, so remember the last set value.
+# OVP/OCP thresholds cannot be queried over this serial command protocol.
 PROT: dict = {"ovp": None, "ocp": None}
 # The sampler thread polls quickly; browsers only read this cached state.
 HIST: deque = deque()  # (unix time, volts, amps), pruned to --history-seconds
@@ -150,9 +151,14 @@ FAIL_BASE_S = 30
 FAIL_CAP_S = 900
 
 
+def has_surrogate(text: str) -> bool:
+    """Lone surrogates are valid in JSON escapes but cannot be encoded as UTF-8."""
+    return any("\ud800" <= c <= "\udfff" for c in text)
+
+
 def validate_settings(settings: object, source: Path, vmax: float, imax: float) -> dict:
     if not isinstance(settings, dict):
-        raise TypeError(f"Settings in {source} must be a JSON object")
+        raise ValueError(f"Settings in {source} must be a JSON object")
 
     allowed = HARDWARE_SETTINGS | {"sample_ms"}
     unknown = settings.keys() - allowed
@@ -179,7 +185,8 @@ def validate_settings(settings: object, source: Path, vmax: float, imax: float) 
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise ValueError(f"{key} in {source} must be a number")
             value = round(value, decimals)
-            if not isfinite(value) or not 0 <= value <= hi:
+            # Range first: isfinite() overflows on huge integers.
+            if not 0 <= value <= hi:
                 raise ValueError(
                     f"{key} in {source} must be between 0 and {hi:g} {unit}"
                 )
@@ -245,6 +252,8 @@ def load_slots(path: Path, vmax: float, imax: float) -> tuple[str, dict]:
         name, settings = slot.get("name"), slot.get("settings")
         if not isinstance(name, str) or not name.strip() or len(name.strip()) > 40:
             raise ValueError(f"Slot names in {path} must be 1 to 40 characters")
+        if has_surrogate(name):
+            raise ValueError(f"Slot names in {path} contain invalid characters")
         if name.strip().casefold() in names:
             raise ValueError(f"Slot names in {path} must be unique")
         names.add(name.strip().casefold())
@@ -270,21 +279,6 @@ def write_slots(active: str, slots: dict) -> None:
         ) from e
 
 
-def save_settings(**updates) -> None:
-    """Persist settings atomically and report file errors to the client."""
-    global SAVED_SETTINGS, SLOTS
-    with SETTINGS_LOCK:
-        updated = {**SAVED_SETTINGS, **updates}
-        updated_slots = dict(SLOTS)
-        updated_slots[ACTIVE_SLOT] = {
-            **SLOTS[ACTIVE_SLOT],
-            "settings": updated,
-        }
-        write_slots(ACTIVE_SLOT, updated_slots)
-        SAVED_SETTINGS = updated
-        SLOTS = updated_slots
-
-
 def save_slots(active: str, slots: dict) -> None:
     global ACTIVE_SLOT, SAVED_SETTINGS, SLOTS
     with SETTINGS_LOCK:
@@ -294,35 +288,86 @@ def save_slots(active: str, slots: dict) -> None:
         SAVED_SETTINGS = dict(slots[active]["settings"])
 
 
-def apply_settings(p: PSU, settings: dict, turn_off: bool = False) -> None:
-    """Apply a saved profile to the supply, leaving its output disabled."""
+def apply_settings(p: PSU, settings: dict) -> None:
+    """Apply saved profile values without changing the output state."""
     has_hardware_settings = bool(HARDWARE_SETTINGS.intersection(settings))
-    if not has_hardware_settings and not turn_off:
+    if not has_hardware_settings:
         return
 
-    p.io("OUT0")
-    for key, command, fmt in (
-        ("voltage", "VSET1:", ".2f"),
-        ("current", "ISET1:", ".3f"),
-        ("ovp_value", "OVP1:", ".2f"),
-        ("ocp_value", "OCP1:", ".3f"),
+    # Protection that gets switched off goes first, switched on goes last.
+    for key in ("ovp", "ocp"):
+        if key in settings and not settings[key]:
+            p.io(f"{key.upper()}0")
+    # Avoid a false trip between the two writes: when the setpoint rises, the new
+    # threshold goes first; otherwise the setpoint goes first. This needs only the
+    # setpoint, which can be read back (the old threshold cannot).
+    for setpoint, command, fmt, threshold, t_command in (
+        ("voltage", "VSET1", ".2f", "ovp_value", "OVP1:"),
+        ("current", "ISET1", ".3f", "ocp_value", "OCP1:"),
     ):
+        writes = []
+        if setpoint in settings:
+            writes.append(f"{command}:{settings[setpoint]:{fmt}}")
+        if threshold in settings:
+            writes.append(f"{t_command}{settings[threshold]:{fmt}}")
+        if len(writes) == 2 and settings[setpoint] > num(p.io(f"{command}?", 5)):
+            writes.reverse()
+        for write in writes:
+            p.io(write)
+    for key in ("ovp", "ocp"):
+        if settings.get(key):
+            p.io(f"{key.upper()}1")
+    if "beep" in settings:
+        p.io(f"BEEP{int(settings['beep'])}")
+    for key in ("ovp_value", "ocp_value"):
         if key in settings:
-            p.io(f"{command}{settings[key]:{fmt}}")
-    for key in ("ovp", "ocp", "beep"):
-        if key in settings:
-            p.io(f"{key.upper()}{int(settings[key])}")
-    if has_hardware_settings:
-        PROT.update(ovp=settings.get("ovp_value"), ocp=settings.get("ocp_value"))
+            PROT["ovp" if key == "ovp_value" else "ocp"] = settings[key]
+
+
+def matches_supply(p: PSU, settings: dict) -> bool:
+    """True if every readable value of the profile is what the supply has now.
+
+    The OVP/OCP thresholds cannot be read back, so they are not compared. A
+    profile without any readable value cannot be verified and does not match.
+    """
+    keys = [k for k in ("voltage", "current", "ovp", "ocp", "beep") if k in settings]
+    if not keys:
+        return False
+    vset, iset = num(p.io("VSET1?", 5)), num(p.io("ISET1?", 5))
+    raw = p.io("STATUS?", 1)
+    if len(raw) != 1:
+        raise Bad("No status response")
+    actual = {
+        "voltage": round(vset, 2),
+        "current": round(iset, 3),
+        "ocp": bool(raw[0] & 32),
+        "ovp": bool(raw[0] & 128),
+        "beep": bool(raw[0] & 16),
+    }
+    return all(settings[k] == actual[k] for k in keys)
 
 
 def restore_settings(p: PSU) -> None:
-    """Reapply the active profile once at startup, leaving the output disabled."""
+    """On (re)connect, load the active profile only if the supply already matches it.
+
+    Then only the thresholds are left to write. Otherwise nothing is written and
+    the thresholds count as unknown.
+    """
     with WRITE_LOCK:
         with SETTINGS_LOCK:
             settings = dict(SAVED_SETTINGS)
-        if not CFG["read_only"]:
-            apply_settings(p, settings)
+        PROT.update(ovp=None, ocp=None)
+        if not matches_supply(p, settings):
+            return
+        thresholds = {
+            k: settings[k] for k in ("ovp_value", "ocp_value") if k in settings
+        }
+        if CFG["read_only"]:
+            PROT.update(
+                ovp=thresholds.get("ovp_value"), ocp=thresholds.get("ocp_value")
+            )
+        else:
+            apply_settings(p, thresholds)
 
 
 class Bad(Exception):
@@ -347,7 +392,6 @@ class PSU:
             data = self.ser.read(n) if n else b""
             self.last = monotonic()
             return data
-
 
 _psu = None
 _psu_lock = Lock()
@@ -386,7 +430,7 @@ def drop(p: PSU | None = None):
             return
         try:
             _psu.ser.close()
-        except Exception as e:
+        except (SerialException, OSError) as e:
             log_event(f"Error closing serial port: {e}", level="WARNING")
         _psu = None
 
@@ -578,7 +622,7 @@ def sampler() -> None:
             if ok is not True:
                 log_event("Power supply sampling active", level="INFO")
             ok = True
-        except Exception as e:  # HTTPException from psu(), serial errors, Bad
+        except Exception as e:  # noqa: BLE001 - keep sampler alive after unexpected errors
             msg = e.detail if isinstance(e, HTTPException) else str(e)
             if isinstance(e, (SerialException, OSError, Bad)):
                 drop(p)
@@ -611,6 +655,12 @@ app = FastAPI(
     redoc_url=None,
     openapi_url=None,
 )
+
+
+@app.exception_handler(RequestValidationError)
+def invalid_request(_request: Request, _exc: RequestValidationError):
+    """Do not echo the input: NaN or lone surrogates cannot be encoded again."""
+    return JSONResponse({"detail": "Invalid request"}, status_code=422)
 
 
 def request_host(request: Request) -> str:
@@ -680,7 +730,11 @@ async def check_request(request: Request, call_next):
     ).startswith("application/json"):
         return deny("JSON required")
     # Deny by default: only the page, its assets and the login calls are public.
-    if not is_public_path(request.url.path) and not session_valid(request):
+    if (
+        not CFG.get("no_login", False)
+        and not is_public_path(request.url.path)
+        and not session_valid(request)
+    ):
         return JSONResponse({"detail": "Login required"}, status_code=401)
     return await call_next(request)
 
@@ -957,6 +1011,8 @@ async def favicon() -> FileResponse:
 
 @app.get("/api/auth")
 def auth_status(request: Request):
+    if CFG.get("no_login", False):
+        return {"authenticated": True, "setup": False, "can_setup": False}
     return {
         "authenticated": session_valid(request),
         "setup": AUTH is None,
@@ -967,6 +1023,8 @@ def auth_status(request: Request):
 @app.post("/api/login")
 def login(b: LoginBody, request: Request):
     global AUTH
+    if CFG.get("no_login", False):
+        raise HTTPException(403, "Login is disabled (--no-login)")
     ip = client_ip(request)
     if AUTH is None and not is_local_request(request):
         raise HTTPException(
@@ -1078,7 +1136,7 @@ def record_start(b: RecStartBody):
             while (REC_DIR / name).exists():
                 n += 1
                 name = f"{base}_{n}.csv"
-            fh = open(REC_DIR / name, "x", encoding="utf-8", newline="")
+            fh = open(REC_DIR / name, "x", encoding="utf-8", newline="")  # noqa: SIM115
             fh.write(header)
             fh.flush()
         except OSError as e:
@@ -1241,7 +1299,12 @@ def slots_response() -> dict:
         return {
             "active_slot": ACTIVE_SLOT,
             "slots": [
-                {"id": slot_id, "name": slot["name"]} for slot_id, slot in SLOTS.items()
+                {
+                    "id": slot_id,
+                    "name": slot["name"],
+                    "settings": dict(slot["settings"]),
+                }
+                for slot_id, slot in SLOTS.items()
             ],
         }
 
@@ -1249,6 +1312,8 @@ def slots_response() -> dict:
 def checked_slot_name(name: str | None) -> str:
     if name is None or not name.strip() or len(name.strip()) > 40:
         raise HTTPException(422, "Slot names must be 1 to 40 characters")
+    if has_surrogate(name):
+        raise HTTPException(422, "Slot name contains invalid characters")
     return name.strip()
 
 
@@ -1263,40 +1328,41 @@ def manage_slots(b: SlotBody):
         return change_slots(b)
 
 
+def current_settings() -> dict:
+    """What the supply is set to now, as profile settings."""
+    with DATA_LOCK:
+        current = DATA["state"]
+        error = DATA["error"]
+    if current is None or error:
+        raise HTTPException(503, "No supply settings are available to save")
+    if current["vset"] > CFG["vmax"] or current["iset"] > CFG["imax"]:
+        # Such a slot would be rejected at the next start and stop the app.
+        raise HTTPException(
+            422,
+            f"The supply is set to {current['vset']:.2f} V / {current['iset']:.3f} A, "
+            f"above the software limit of {CFG['vmax']:g} V / {CFG['imax']:g} A. "
+            "Lower the setpoint before saving.",
+        )
+    settings = {
+        "voltage": current["vset"],
+        "current": current["iset"],
+        "ovp": current["ovp"],
+        "ocp": current["ocp"],
+        "beep": current["beep"],
+        "sample_ms": CFG["sample_ms"],
+    }
+    if PROT["ovp"] is not None:
+        settings["ovp_value"] = PROT["ovp"]
+    if PROT["ocp"] is not None:
+        settings["ocp_value"] = PROT["ocp"]
+    return settings
+
+
 def change_slots(b: SlotBody) -> dict:
     if b.action not in {"create", "rename", "switch", "save", "delete"}:
         raise HTTPException(
             422, "action must be create, rename, switch, save, or delete"
         )
-
-    if b.action == "save":
-        with DATA_LOCK:
-            current = DATA["state"]
-            error = DATA["error"]
-        if current is None or error:
-            raise HTTPException(503, "No supply settings are available to save")
-        if current["vset"] > CFG["vmax"] or current["iset"] > CFG["imax"]:
-            # Such a slot would be rejected at the next start and stop the app.
-            raise HTTPException(
-                422,
-                f"The supply is set to {current['vset']:.2f} V / {current['iset']:.3f} A, "
-                f"above the software limit of {CFG['vmax']:g} V / {CFG['imax']:g} A. "
-                "Lower the setpoint before saving.",
-            )
-        updates = {
-            "voltage": current["vset"],
-            "current": current["iset"],
-            "ovp": current["ovp"],
-            "ocp": current["ocp"],
-            "beep": current["beep"],
-            "sample_ms": CFG["sample_ms"],
-        }
-        if PROT["ovp"] is not None:
-            updates["ovp_value"] = PROT["ovp"]
-        if PROT["ocp"] is not None:
-            updates["ocp_value"] = PROT["ocp"]
-        save_settings(**updates)
-        return slots_response()
 
     with SETTINGS_LOCK:
         slots = {
@@ -1310,12 +1376,20 @@ def change_slots(b: SlotBody) -> dict:
         if any(slot["name"].casefold() == name.casefold() for slot in slots.values()):
             raise HTTPException(409, "A slot with that name already exists")
         slot_id = uuid4().hex
-        slots[slot_id] = {"name": name, "settings": dict(SAVED_SETTINGS)}
+        slots[slot_id] = {"name": name, "settings": current_settings()}
         save_slots(slot_id, slots)
         return slots_response()
 
-    if b.slot_id is None or b.slot_id not in slots:
+    # "save" without a slot_id means the active slot
+    slot_id = active if b.action == "save" and b.slot_id is None else b.slot_id
+    if slot_id is None or slot_id not in slots:
         raise HTTPException(404, "Save slot not found")
+
+    if b.action == "save":
+        # Thresholds the app does not know are kept from the earlier save.
+        slots[slot_id]["settings"].update(current_settings())
+        save_slots(slot_id, slots)
+        return slots_response()
 
     if b.action == "rename":
         name = checked_slot_name(b.name)
@@ -1332,37 +1406,19 @@ def change_slots(b: SlotBody) -> dict:
         if len(slots) == 1:
             raise HTTPException(409, "At least one save slot must remain")
         del slots[b.slot_id]
-        if b.slot_id != active:
-            save_slots(active, slots)
-            return slots_response()
-
-        writable()
-        fallback = next(iter(slots))
-        settings = dict(slots[fallback]["settings"])
-
-        def apply_fallback(p):
-            apply_settings(p, settings, turn_off=True)
-            return state(p)
-
-        result = run(apply_fallback)
-        sample_ms = settings.get("sample_ms", 250)
-        save_slots(fallback, slots)
-        CFG["sample_ms"] = sample_ms
-        result["sample_ms"] = sample_ms
-        return {**slots_response(), "state": result}
-
-    writable()
-    if b.slot_id == active:
+        # Deleting never writes to the supply; loading is a separate action.
+        save_slots(next(iter(slots)) if b.slot_id == active else active, slots)
         return slots_response()
+
+    writable()  # "switch": load the profile, also if it is already active
     settings = dict(slots[b.slot_id]["settings"])
 
     def apply(p):
-        apply_settings(p, settings, turn_off=True)
+        apply_settings(p, settings)
         return state(p)
 
     result = run(apply)
     sample_ms = settings.get("sample_ms", 250)
-    slots[b.slot_id]["settings"] = settings
     save_slots(b.slot_id, slots)
     CFG["sample_ms"] = sample_ms
     result["sample_ms"] = sample_ms
@@ -1376,9 +1432,7 @@ def set_settings(b: SettingsBody):
         raise HTTPException(422, "Nothing to set")
     if not 100 <= b.sample_ms <= 5000:
         raise HTTPException(422, "sample_ms: allowed range is 100 to 5000")
-    with WRITE_LOCK:
-        save_settings(sample_ms=b.sample_ms)
-        CFG["sample_ms"] = b.sample_ms
+    CFG["sample_ms"] = b.sample_ms
     return {"sample_ms": CFG["sample_ms"]}
 
 
@@ -1397,15 +1451,8 @@ def set_values(b: SetBody):
             p.io(c)
         return state(p)
 
-    updates = {}
-    if b.voltage is not None:
-        updates["voltage"] = checked("Voltage", b.voltage, CFG["vmax"], "V", 2)
-    if b.current is not None:
-        updates["current"] = checked("Current", b.current, CFG["imax"], "A", 3)
     with WRITE_LOCK:
-        result = run(go)
-        save_settings(**updates)
-    return result
+        return run(go)
 
 
 @app.post("/api/output", dependencies=[Depends(writable)])
@@ -1446,11 +1493,7 @@ def set_flags(b: FlagBody):
         return state(p)
 
     with WRITE_LOCK:
-        result = run(go)
-        save_settings(
-            **{key: value for key, value in b.model_dump().items() if value is not None}
-        )
-    return result
+        return run(go)
 
 
 @app.post("/api/protection", dependencies=[Depends(writable)])
@@ -1473,10 +1516,7 @@ def set_protection(b: ProtBody):
         return state(p)
 
     with WRITE_LOCK:
-        result = run(go)
-        # "ovp"/"ocp" are the on/off flags; thresholds have their own keys.
-        save_settings(**{f"{key}_value": value for _, key, value in cmds})
-    return result
+        return run(go)
 
 
 def main():
@@ -1575,6 +1615,11 @@ def main():
         type=Path,
         default=Path(__file__).with_name("auth.json"),
         help="Account file with the Argon2id hash (default: auth.json beside this script)",
+    )
+    a.add_argument(
+        "--no-login",
+        action="store_true",
+        help="Disable login authentication (only use on a trusted network)",
     )
     a.add_argument(
         "--record-dir",
@@ -1699,14 +1744,16 @@ def main():
     AUTH_PATH = o.auth_file
     REC_DIR = o.record_dir
     REC_MAX_BYTES = int(o.record_max_mb * 1024 * 1024)
-    try:
-        AUTH = load_auth(AUTH_PATH)
-    except ValueError as e:
-        a.error(str(e))
+    if o.no_login:
+        AUTH = None
+    else:
+        try:
+            AUTH = load_auth(AUTH_PATH)
+        except ValueError as e:
+            a.error(str(e))
     SETTINGS_PATH = o.config
     ACTIVE_SLOT, SLOTS = active_slot, slots
     SAVED_SETTINGS = dict(settings)
-    PROT.update(ovp=settings.get("ovp_value"), ocp=settings.get("ocp_value"))
     CFG.update(
         serial=o.serial,
         baud=o.baud,
@@ -1725,8 +1772,14 @@ def main():
         history_s=o.history_seconds,
         session_s=int(o.session_hours * 3600),
         secure_cookie=o.secure_cookie or bool(o.ssl_certfile),
+        no_login=o.no_login,
     )
-    if AUTH is None:
+    if o.no_login:
+        log_event(
+            "WARNING: --no-login disables authentication; every allowed client can control the supply.",
+            level="WARNING",
+        )
+    elif AUTH is None:
         log_event(
             "No account exists yet: the FIRST login creates it, and it is only accepted from "
             "localhost (open http(s)://localhost:PORT on the server, or use an SSH tunnel).",

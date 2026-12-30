@@ -11,14 +11,14 @@
 
 - `app.py` is both the FastAPI application and CLI entry point. It owns Korad serial I/O, profiles/settings, authentication, request guards, JSON API routes, and CSV recordings.
 - `PSU` serializes each device command and enforces the inter-command delay; commands have no line ending. The FastAPI lifespan starts a sampler thread that refreshes cached readings and in-memory history and supplies samples to the CSV recorder. API handlers read that cache or use the same serialized PSU connection.
-- `config.json` stores named profiles and the active profile; loading also migrates the earlier flat settings format. Applying or switching profiles disables output before applying settings. `auth.json` and CSVs in `recordings/` are runtime data.
+- `config.json` stores named profiles and the active profile; loading also migrates the earlier flat settings format. Startup reads live voltage/current setpoints and preserves them and the output state; it restores saved protection thresholds and beeper settings. Switching profiles applies their saved settings without changing output state. `auth.json` and CSVs in `recordings/` are runtime data.
 - `index.html` is served with `static/script.js` and `static/style.css`; the JavaScript calls the JSON API and the frontend has no build step or UI framework. The server versions CSS/JS URLs with an asset hash and applies a same-origin Content Security Policy, so keep scripts and styles external.
 
 ## Repository-specific conventions
 
 - Keep API request models strict (`extra="forbid"`), validate ranges at the server boundary, and report API errors with FastAPI `HTTPException`; browser POST requests send JSON and display the response `detail`.
 - Preserve the existing locks around shared sampler, history, recorder, profile, and authentication state. Multi-command settings/output operations use `WRITE_LOCK` so competing changes cannot interleave.
-- Keep serial command formatting and device limits aligned across PSU calls, API validation, profile loading, and the UI. OVP/OCP thresholds are cached because the supply cannot report them.
+- Keep serial command formatting and device limits aligned across PSU calls, API validation, profile loading, and the UI. OVP/OCP thresholds cannot be queried over the serial command protocol; cache values set by the app and persist them with profiles.
 - UI controls are wired by element IDs in `index.html` and `static/script.js`; keep IDs and API payload/response shapes in sync. Avoid inline scripts, styles, and event handlers to remain compatible with the CSP.
 - Treat `config.json`, `auth.json`, and `recordings/` as runtime state. Do not use or overwrite the checked-in/runtime profile data as test fixtures; tests should isolate file state in temporary directories.
 

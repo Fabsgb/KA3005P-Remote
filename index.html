@@ -43,7 +43,7 @@
         <div>
           <h1>KA3005P supply control</h1>
           <span class="brand-title-mobile">KA3005P</span>
-          <span class="brand-fact" id="brandFact">-- V · -- A</span>
+          <span class="brand-fact" id="brandFact">-- V · - A</span>
         </div>
       </div>
       <div class="topbar-right">
@@ -61,11 +61,13 @@
         <div class="panel meter">
           <div class="readout">
             <div class="label">Voltage</div>
-            <div class="value"><span id="vout">-.-</span> <span class="unit">V</span></div>
+            <div class="value"><span id="vout">--.--</span> <span class="unit">V</span></div>
+            <div class="set-value">Set <span id="vset">--.--</span> V</div>
           </div>
           <div class="readout">
             <div class="label">Current</div>
             <div class="value"><span id="iout">-.---</span> <span class="unit">A</span></div>
+            <div class="set-value">Set <span id="iset">-.---</span> A</div>
           </div>
         </div>
         <aside class="panel state" aria-label="Supply status">
@@ -120,17 +122,20 @@
         <h2>Supply profiles</h2>
         <div class="profile-controls">
           <div class="field">
-            <label for="profileSel">Active profile</label>
-            <select id="profileSel" aria-label="Switch saved profile"></select>
+            <label for="profileSel">Profile</label>
+            <select id="profileSel" aria-label="Select saved profile"></select>
+            <ul class="preview" id="preview" aria-label="Values of the selected profile" aria-live="polite"></ul>
+            <p class="note" id="previewNote"></p>
           </div>
           <div class="button-row profile-actions">
+            <button class="btn primary" id="loadProfile" type="button" data-w>Load</button>
             <button class="btn" id="saveProfile" type="button">Save current</button>
             <button class="btn" id="newProfile" type="button">New slot</button>
             <button class="btn" id="renameProfile" type="button">Rename</button>
             <button class="btn danger" id="deleteProfile" type="button">Delete</button>
           </div>
         </div>
-        <p class="note">Changes you apply are saved to the active profile automatically. Switching or deleting the active profile turns the output off; at least one slot must remain.</p>
+        <p class="note">Nothing is saved automatically. "Load" writes the selected profile to the supply, "Save current" overwrites it with the present settings.</p>
       </section>
 
       <section class="controls" id="controls" aria-label="Configure supply">

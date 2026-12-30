@@ -90,15 +90,53 @@ async function api(path, body) {
   return j;
 }
 
-function renderSlots(data) {
+let slots = [];
+
+// What "Load" would change: "now -> new" for differences, plain values otherwise.
+function renderPreview() {
+  const slot = slots.find(s => s.id === $("profileSel").value);
+  const saved = slot ? slot.settings : {};
+  const volt = v => `${v.toFixed(2)} V`, amp = v => `${v.toFixed(3)} A`;
+  const onOff = v => v ? "on" : "off";
+  const items = [];
+  let changes = 0, live = false;
+  for (const [label, key, stateKey, fmt] of [
+    ["Voltage", "voltage", "vset", volt], ["Current", "current", "iset", amp],
+    ["OVP at", "ovp_value", "ovp_value", volt], ["OCP at", "ocp_value", "ocp_value", amp],
+    ["OVP", "ovp", "ovp", onOff], ["OCP", "ocp", "ocp", onOff], ["Beeper", "beep", "beep", onOff]
+  ]) {
+    if (!(key in saved)) continue;
+    const now = S ? S[stateKey] : null;
+    const next = fmt(saved[key]);
+    const before = now === null ? "?" : fmt(now);
+    const changed = Boolean(S) && before !== next;
+    const item = document.createElement("li");
+    item.textContent = changed ? `${label} ${before} \u2192 ${next}` : `${label} ${next}`;
+    if (changed) {
+      item.className = "changed";
+      changes++;
+      if (S.output && (key === "voltage" || key === "current")) live = true;
+    }
+    items.push(item);
+  }
+  $("preview").replaceChildren(...items);
+  $("previewNote").textContent = !items.length ? "This profile is empty."
+    : live ? "The output is ON: the new values apply immediately."
+    : S && !changes ? "The supply already matches this profile." : "";
+  $("previewNote").classList.toggle("warn", live);
+}
+
+function renderSlots(data, selected) {
   const sel = $("profileSel");
   sel.replaceChildren();
-  for (const slot of data.slots) {
-    sel.add(new Option(slot.name, slot.id));
+  slots = data.slots;
+  for (const slot of slots) {
+    const mark = slot.id === data.active_slot ? " (active)" : "";
+    sel.add(new Option(slot.name + mark, slot.id));
   }
-  sel.value = data.active_slot;
-  sel.disabled = Boolean(S && S.read_only);
-  $("deleteProfile").disabled = data.slots.length <= 1 || Boolean(S && S.read_only);
+  sel.value = slots.some(s => s.id === selected) ? selected : data.active_slot;
+  $("deleteProfile").disabled = slots.length <= 1;
+  renderPreview();
 }
 
 async function refreshSlots() {
@@ -109,7 +147,8 @@ async function slotAction(body) {
   busy = true;
   try {
     const result = await api("/api/slots", body);
-    renderSlots(result);
+    // Keep the selection after rename; otherwise show the active slot.
+    renderSlots(result, body.action === "rename" ? body.slot_id : null);
     if (result.state) render(result.state);
     else showErr("");
   } catch (e) {
@@ -141,6 +180,8 @@ function render(s) {
   $("idn").textContent = s.idn || "Connected";
   $("vout").textContent = s.vout.toFixed(2);
   $("iout").textContent = s.iout.toFixed(3);
+  $("vset").textContent = s.vset.toFixed(2);
+  $("iset").textContent = s.iset.toFixed(3);
   $("pw").textContent = `${s.power.toFixed(2)} W`;
   $("mode").textContent = s.output ? s.mode : "OFF";
   // Effective limits (--max-voltage / --max-current), not the fixed hardware rating.
@@ -166,15 +207,17 @@ function render(s) {
     $(k).checked = s[k];
     $(k).closest(".flag").classList.toggle("active", s[k]);
   }
+  put("ovpIn", s.ovp_value === null ? "" : s.ovp_value.toFixed(2));
+  put("ocpIn", s.ocp_value === null ? "" : s.ocp_value.toFixed(3));
   const known = (v, digits, unit) => v === null ? "unknown" : `${v.toFixed(digits)} ${unit}`;
   $("protNote").textContent =
-    `The supply cannot report these thresholds. Last set from this app: OVP ${known(s.ovp_value, 2, "V")}, OCP ${known(s.ocp_value, 3, "A")}.`;
+    `The supply cannot report these thresholds. Last set/saved by this app: OVP ${known(s.ovp_value, 2, "V")}, OCP ${known(s.ocp_value, 3, "A")}.`;
   document.querySelectorAll("[data-w]").forEach(element => {
     element.disabled = s.read_only;
   });
-  $("profileSel").disabled = s.read_only;
   $("ro").hidden = !s.read_only;
   syncSettings(s);
+  renderPreview();
 }
 
 async function act(fn) {
@@ -217,18 +260,23 @@ $("setOcp").onclick = () => act(() => api("/api/protection", {
 $("out").onclick = $("quickOut").onclick = () => S && act(() => api("/api/output", {
   on: !S.output
 }));
-$("profileSel").onchange = () => slotAction({
+const slotName = () => slots.find(s => s.id === $("profileSel").value)?.name || "";
+$("profileSel").onchange = renderPreview;  // selecting only previews
+$("loadProfile").onclick = () => slotAction({
   action: "switch",
   slot_id: $("profileSel").value
 });
-$("saveProfile").onclick = () => slotAction({action: "save"});
+$("saveProfile").onclick = () => {
+  if (confirm(`Overwrite "${slotName()}" with the current settings?`)) {
+    slotAction({action: "save", slot_id: $("profileSel").value});
+  }
+};
 $("newProfile").onclick = () => {
   const name = prompt("Name for the new slot");
   if (name !== null) slotAction({action: "create", name});
 };
 $("renameProfile").onclick = () => {
-  const current = $("profileSel").selectedOptions[0]?.textContent || "";
-  const name = prompt("Rename active slot", current);
+  const name = prompt("Rename slot", slotName());
   if (name !== null) slotAction({
     action: "rename",
     slot_id: $("profileSel").value,
@@ -236,7 +284,7 @@ $("renameProfile").onclick = () => {
   });
 };
 $("deleteProfile").onclick = () => {
-  const name = $("profileSel").selectedOptions[0]?.textContent || "this slot";
+  const name = slotName() || "this slot";
   if (confirm(`Delete "${name}"? This cannot be undone.`)) {
     slotAction({action: "delete", slot_id: $("profileSel").value});
   }

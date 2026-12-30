@@ -6,7 +6,22 @@ Requires: fastapi, httpx, argon2-cffi, pyserial, uvicorn, colorama
 Real hardware is never accessed (PSU/serial are mocked), and all
 files (config/auth/recordings) are placed in a temporary directory.
 """
-
+#
+# Copyright (C) 2026  Fabsgb (https://github.com/Fabsgb, https://codeberg.org/Fabsgb)
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+#
 import sys
 import tempfile
 import types
@@ -24,11 +39,17 @@ except ImportError:
     stub.log_event = lambda *a, **k: None
     sys.modules["fabs_lib_common"] = stub
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import app as A  # noqa: E402
-from argon2 import PasswordHasher  # noqa: E402
-from fastapi import HTTPException  # noqa: E402
-from fastapi.testclient import TestClient  # noqa: E402
+# Works with the tests beside app.py or in tests/.
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parent)]
+from argon2 import PasswordHasher
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+
+import app as A
+
+# Folder of app.py, no matter whether the tests lie beside it or in tests/.
+ROOT = Path(A.__file__).resolve().parent
 
 PW = "correct-horse-battery"
 FAST_HASHER = PasswordHasher(time_cost=1, memory_cost=8, parallelism=1)
@@ -60,7 +81,7 @@ class Base(unittest.TestCase):
         A.CFG.update(
             allow_any=False, nets=[A.ip_network("127.0.0.0/8")], hosts=set(),
             proxies=[], proxy_header="X-Forwarded-For", vmax=30.0, imax=5.0,
-            read_only=False, sample_ms=250, history_s=300, session_s=3600,
+            read_only=False, no_login=False, sample_ms=250, history_s=300, session_s=3600,
             secure_cookie=False, serial=None, baud=9600, gap=0.05,
         )
         p = mock.patch.object(A, "make_hasher", return_value=FAST_HASHER)
@@ -260,6 +281,13 @@ class TestRequestGuard(Base):
     def test_extra_fields_rejected(self):
         r = self.c.post("/api/output", json={"on": True, "evil": 1})
         self.assertEqual(r.status_code, 422)  # Strict: extra="forbid"
+
+    def test_no_login_skips_authentication(self):
+        A.CFG["no_login"] = True
+        A.SESSIONS.clear()
+        self.assertTrue(self.c.get("/api/auth").json()["authenticated"])
+        self.assertEqual(self.c.get("/api/slots").status_code, 200)
+        self.assertEqual(self.login().status_code, 403)
 
 
 class TestClientIp(unittest.TestCase):
@@ -475,6 +503,53 @@ class TestSupplyBehaviour(Base):
         self.assertEqual(self.output(False).status_code, 200)
         self.assertEqual(self.sent, ["OUT0"])
 
+    PROFILE = {"voltage": 5.0, "current": 0.5, "ovp": True, "ocp": False,
+               "beep": True, "ovp_value": 20.0, "ocp_value": 4.0}
+
+    def restore(self, profile):
+        A.SAVED_SETTINGS = profile
+        replies = {"VSET1?": b"05.00", "ISET1?": b"0.500",
+                   "STATUS?": bytes([128 | 16])}  # OVP on, beeper on
+        A.restore_settings(mock.Mock(
+            io=lambda cmd, n=0: self.sent.append(cmd) or replies.get(cmd, b"")))
+        return [c for c in self.sent if "?" not in c]
+
+    def test_matching_profile_only_writes_thresholds(self):
+        self.assertEqual(self.restore(self.PROFILE), ["OVP1:20.00", "OCP1:4.000"])
+        self.assertEqual(A.PROT, {"ovp": 20.0, "ocp": 4.0})
+
+    def test_differing_profile_is_not_loaded(self):
+        for change in ({"voltage": 12.0}, {"current": 1.0}, {"ovp": False},
+                       {"ocp": True}, {"beep": False}):
+            with self.subTest(change=change):
+                A.PROT.update(ovp=9.0, ocp=1.0)
+                self.assertEqual(self.restore({**self.PROFILE, **change}), [])
+                self.assertEqual(A.PROT, {"ovp": None, "ocp": None})
+
+    def test_unverifiable_profile_is_not_loaded(self):
+        self.assertEqual(self.restore({"ovp_value": 20.0}), [])
+
+    def apply(self, settings):
+        self.sent.clear()
+        A.apply_settings(mock.Mock(
+            io=lambda cmd, n=0: self.sent.append(cmd) or self.setpoints.get(cmd, b"")),
+            settings)
+        return [c for c in self.sent if "?" not in c]
+
+    def test_rising_setpoint_writes_the_threshold_first(self):
+        sent = self.apply({"voltage": 12.0, "current": 2.0,
+                           "ovp_value": 13.0, "ocp_value": 2.5})
+        self.assertEqual(sent, ["OVP1:13.00", "VSET1:12.00", "OCP1:2.500", "ISET1:2.000"])
+
+    def test_falling_setpoint_writes_the_threshold_last(self):
+        sent = self.apply({"voltage": 3.3, "current": 0.2,
+                           "ovp_value": 4.0, "ocp_value": 0.3})
+        self.assertEqual(sent, ["VSET1:3.30", "OVP1:4.00", "ISET1:0.200", "OCP1:0.300"])
+
+    def test_protection_off_first_and_on_last(self):
+        sent = self.apply({"voltage": 12.0, "ovp": True, "ocp": False, "beep": True})
+        self.assertEqual(sent, ["OCP0", "VSET1:12.00", "OVP1", "BEEP1"])
+
     def test_output_on_waits_for_write_lock_but_off_does_not(self):
         done = []
         t = Thread(target=lambda: done.append(self.output(True).status_code))
@@ -487,14 +562,38 @@ class TestSupplyBehaviour(Base):
         t.join(5)
         self.assertEqual(done, [200])
 
-    def test_thresholds_do_not_overwrite_protection_flags(self):
-        self.c.post("/api/flags", json={"ovp": True, "ocp": True})
-        r = self.c.post("/api/protection", json={"ovp_value": 6, "ocp_value": 0.5})
-        self.assertEqual(r.status_code, 200)
-        self.assertEqual(A.SAVED_SETTINGS,
-                         {"ovp": True, "ocp": True, "ovp_value": 6.0, "ocp_value": 0.5})
-        saved = A.load_slots(A.SETTINGS_PATH, 30, 5)[1]["default"]["settings"]
-        self.assertEqual(saved, A.SAVED_SETTINGS)  # file is valid after a restart
+    def slot(self, action, **body):
+        return self.c.post("/api/slots", json={"action": action, **body})
+
+    def test_changes_are_not_saved_automatically(self):
+        for path, body in (("/api/set", {"voltage": 3}), ("/api/flags", {"ovp": True}),
+                           ("/api/protection", {"ovp_value": 6}),
+                           ("/api/settings", {"sample_ms": 500})):
+            self.assertEqual(self.c.post(path, json=body).status_code, 200)
+        self.assertEqual(A.SLOTS["default"]["settings"], {})
+        self.assertFalse(A.SETTINGS_PATH.exists())
+
+    def test_save_button_writes_the_selected_slot(self):
+        A.SLOTS = {**A.SLOTS, "b": {"name": "B", "settings": {"ovp_value": 7.0}}}
+        state = {"vset": 3.0, "iset": 0.2, "ovp": True, "ocp": False, "beep": False}
+        with mock.patch.dict(A.DATA, {"state": state, "error": None}):
+            self.assertEqual(self.slot("save", slot_id="b").status_code, 200)
+        saved = A.load_slots(A.SETTINGS_PATH, 30, 5)
+        self.assertEqual(saved[0], "b")
+        self.assertEqual(saved[1]["b"]["settings"]["voltage"], 3.0)
+        self.assertEqual(saved[1]["b"]["settings"]["ovp_value"], 7.0)
+        self.assertEqual(saved[1]["default"]["settings"], {})
+
+    def test_load_works_on_the_active_slot(self):
+        A.SLOTS = {"default": {"name": "Default", "settings": {"voltage": 3.0}}}
+        self.assertEqual(self.slot("switch", slot_id="default").status_code, 200)
+        self.assertIn("VSET1:3.00", self.sent)
+
+    def test_delete_never_writes_to_the_supply(self):
+        A.SLOTS = {**A.SLOTS, "b": {"name": "B", "settings": {"voltage": 9.0}}}
+        self.assertEqual(self.slot("delete", slot_id="default").status_code, 200)
+        self.assertEqual(self.sent, [])
+        self.assertEqual(A.ACTIVE_SLOT, "b")
 
 
 class TestStartupTls(unittest.TestCase):
@@ -517,6 +616,11 @@ class TestSlots(Base):
         A.ACTIVE_SLOT = "default"
         A.SLOTS = {"default": {"name": "Default", "settings": {}}}
         A.SAVED_SETTINGS = {}
+        # "create" stores what the supply is set to, so there must be a reading
+        state = {"vset": 3.0, "iset": 0.2, "ovp": True, "ocp": False, "beep": False}
+        p = mock.patch.dict(A.DATA, {"state": state, "error": None})
+        p.start()
+        self.addCleanup(p.stop)
 
     def post(self, **body):
         return self.c.post("/api/slots", json=body)
@@ -558,9 +662,11 @@ class TestConfigValidation(unittest.TestCase):
         for bad in ({"evil": 1}, {"voltage": "5"}, {"voltage": True}, {"beep": 1},
                     {"sample_ms": 50}, {"sample_ms": 250.5}, {"voltage": 31},
                     {"current": -1}, {"voltage": float("nan")}, []):
-            with self.subTest(bad=bad):
-                with self.assertRaises((ValueError, TypeError)):
-                    self.v(bad)
+            with (
+                self.subTest(bad=bad),
+                self.assertRaises((ValueError, TypeError)),
+            ):
+                self.v(bad)
 
     def test_slots_validation(self):
         mk = lambda **kw: {"active_slot": "a", "slots": {"a": {"name": "A", "settings": {}}}, **kw}
@@ -572,14 +678,26 @@ class TestConfigValidation(unittest.TestCase):
                          {"active_slot": "a", "slots": {"a": {"name": "A", "settings": {}},
                                                        "b": {"name": "a", "settings": {}}}}):
                 f.write_text(json.dumps(data))
-                with self.subTest(data=data):
-                    with self.assertRaises(ValueError):
-                        A.load_slots(f, 30, 5)
+                with self.subTest(data=data), self.assertRaises(ValueError):
+                    A.load_slots(f, 30, 5)
             f.write_text("{broken")
             with self.assertRaises(ValueError):
                 A.load_slots(f, 30, 5)
             f.write_text(json.dumps(mk()))
             self.assertEqual(A.load_slots(f, 30, 5)[0], "a")
+
+    def test_broken_config_only_raises_value_error(self):
+        """main() turns ValueError into a clean message; anything else is a traceback."""
+        import json
+        slot = lambda name="A", settings=None: {"active_slot": "a", "slots": {
+            "a": {"name": name, "settings": {} if settings is None else settings}}}
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "c.json"
+            for data in (slot(settings=[]), slot(settings="x"), slot(name="\ud800"),
+                         slot(settings={"voltage": 10**400}), [], "x", None):
+                f.write_text(json.dumps(data))
+                with self.subTest(data=str(data)[:60]), self.assertRaises(ValueError):
+                    A.load_slots(f, 30, 5)
 
     def test_missing_config_gives_defaults(self):
         self.assertEqual(A.load_slots(Path("/missing/file.json"), 30, 5)[0], "default")
@@ -598,9 +716,8 @@ class TestAuthFile(Base):
                      json.dumps({"username": "u", "hash": FAST_HASHER.hash("x"), "created": 1, "admin": True}),
                      "[]", "{broken"):
             A.AUTH_PATH.write_text(data)
-            with self.subTest(data=data[:30]):
-                with self.assertRaises(ValueError):
-                    A.load_auth(A.AUTH_PATH)
+            with self.subTest(data=data[:30]), self.assertRaises(ValueError):
+                A.load_auth(A.AUTH_PATH)
 
     def test_missing_auth_file_means_setup_mode(self):
         self.assertIsNone(A.load_auth(Path(self.tmp.name) / "missing.json"))
@@ -631,12 +748,35 @@ class TestParsingHelpers(unittest.TestCase):
             self.assertFalse(A.is_public_path(p), p)
 
 
+class TestProtectionState(unittest.TestCase):
+    def test_state_uses_cached_thresholds(self):
+        p = mock.Mock(spec=A.PSU)
+        readings = {
+            "VSET1?": b"12.00", "ISET1?": b"1.000",
+            "VOUT1?": b"11.90", "IOUT1?": b"0.500", "STATUS?": b"\x00",
+        }
+        p.io.side_effect = lambda command, _n=0: readings[command]
+        p.idn = "Test PSU"
+        with (
+            mock.patch.dict(A.CFG, {
+                "vmax": 30.0, "imax": 5.0, "read_only": False,
+                "sample_ms": 250, "history_s": 300,
+            }),
+            mock.patch.dict(A.PROT, {"ovp": 20.0, "ocp": 4.0}),
+            mock.patch.dict(A.DATA, {"state": None, "error": None}),
+            mock.patch.object(A, "record"),
+        ):
+            result = A.state(p)
+
+        self.assertEqual((result["ovp_value"], result["ocp_value"]), (20.0, 4.0))
+
+
 class TestIndexHtml(Base):
     """Checks index.html: CSP compatibility, no external resources, IDs match script.js."""
 
     @classmethod
     def html(cls):
-        f = Path(__file__).resolve().parents[1] / "index.html"
+        f = ROOT / "index.html"
         if not f.exists():
             raise unittest.SkipTest("index.html not found")
         return f.read_text(encoding="utf-8")
@@ -644,16 +784,16 @@ class TestIndexHtml(Base):
     def test_no_inline_script_style_or_handlers(self):
         import re
         h = self.html()
-        self.assertFalse(re.search(r"<script(?![^>]*\bsrc=)[^>]*>", h, re.I), "Inline <script>")
+        self.assertFalse(re.search(r"<script(?![^>]*\bsrc=)[^>]*>", h, re.IGNORECASE), "Inline <script>")
         self.assertNotIn("<style", h.lower())
-        self.assertFalse(re.search(r"\son[a-z]+\s*=", h, re.I), "Inline event handler")
-        self.assertFalse(re.search(r"\sstyle\s*=", h, re.I), "style= attribute (CSP)")
+        self.assertFalse(re.search(r"\son[a-z]+\s*=", h, re.IGNORECASE), "Inline event handler")
+        self.assertFalse(re.search(r"\sstyle\s*=", h, re.IGNORECASE), "style= attribute (CSP)")
         self.assertNotIn("javascript:", h.lower())
 
     def test_only_same_origin_resources(self):
         import re
         h = self.html()
-        for url in re.findall(r"(?:src|href|action)\s*=\s*[\"']([^\"']+)", h, re.I):
+        for url in re.findall(r"(?:src|href|action)\s*=\s*[\"']([^\"']+)", h, re.IGNORECASE):
             if url.startswith(("#", "data:,")):
                 continue
             self.assertTrue(url.startswith("/static/"), f"Unexpected/external URL: {url}")
@@ -669,7 +809,7 @@ class TestIndexHtml(Base):
 
     def test_all_script_ids_exist_in_html(self):
         import re
-        js = Path(__file__).resolve().parents[1] / "static" / "script.js"
+        js = ROOT / "static" / "script.js"
         if not js.exists():
             self.skipTest("script.js not found")
         ids = set(re.findall(r'\$\("([A-Za-z0-9_]+)"\)', js.read_text(encoding="utf-8")))
@@ -677,7 +817,7 @@ class TestIndexHtml(Base):
         self.assertFalse(ids - have, f"IDs in script.js without elements: {sorted(ids - have)}")
 
     def test_index_served_publicly_with_replaced_placeholder(self):
-        f = Path(__file__).resolve().parents[1] / "index.html"
+        f = ROOT / "index.html"
         if not f.exists():
             self.skipTest("index.html not found")
         with mock.patch.object(A, "INDEX_PATH", f):
@@ -691,7 +831,7 @@ class TestFrontendStatic(unittest.TestCase):
     """Basic check that script.js does not use classic XSS sinks."""
 
     def test_script_js_has_no_dangerous_sinks(self):
-        js = Path(__file__).resolve().parents[1] / "static" / "script.js"
+        js = ROOT / "static" / "script.js"
         if not js.exists():
             self.skipTest("script.js not found")
         code = js.read_text(encoding="utf-8")

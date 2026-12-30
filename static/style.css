@@ -613,6 +613,13 @@ main.wrap > .display-grid {
   font-size: 16px;
   letter-spacing: 0;
 }
+.set-value {
+  margin-top: 10px;
+  color: var(--muted);
+  font-family: "Figtree", system-ui, sans-serif;
+  font-size: 16px;
+  line-height: 1;
+}
 .state { background: #1d1f22; }
 .state-row {
   border-bottom-color: #34373b;
@@ -726,7 +733,7 @@ select:focus-visible {
   .control-panel, .chart-panel, .profile-panel { padding: 16px; }
   main.wrap > .display-grid { min-height: calc(100svh - 68px); }
   .value { font-size: clamp(24px, 7vw, 34px); }
-  .unit { font-size: 13px; }
+  .unit, .set-value { font-size: 13px; }
   .brand h1 { max-width: 190px; font-size: 13px; line-height: 1.15; }
   .brand-fact { display: none; }
   .connection { font-size: 11px; }
@@ -742,7 +749,7 @@ select:focus-visible {
   .topbar-right { gap: 4px; }
   .btn.logout { max-width: 58px; min-width: 58px; padding-inline: 6px; }
   .value { font-size: clamp(20px, 6.5vw, 28px); letter-spacing: -.12em; }
-  .unit { font-size: 11px; }
+  .unit, .set-value { font-size: 11px; }
   .readout { padding-right: 8px; }
   .readout + .readout { padding-left: 8px; }
   .meter { padding-inline: 10px; }
@@ -916,3 +923,10 @@ main.wrap > section.controls {
 @media (max-width: 420px) {
   .brand-mark { font-size: 11px; }
 }
+
+/* Preview of the selected profile; the min-height keeps the page from jumping. */
+.preview { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 0; padding: 0; list-style: none; min-height: 28px; }
+.preview li { border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px; font-size: .8rem; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.preview li.changed { border-color: var(--action); color: inherit; }
+#previewNote { min-height: 1.4em; }
+#previewNote.warn { color: var(--warning); }
