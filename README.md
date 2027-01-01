@@ -20,6 +20,37 @@ The FastAPI application provides live readings, supply output and protection con
   The author and contributors assume no liability for direct or indirect damage, equipment damage, data loss, injury, or other consequences arising from the use or operation of this software.
 </details>
 
+## Screenshots
+
+<p align="center">
+  <img src="screenshots/whole_page.webp" alt="Desktop view of the KA3005P Remote dashboard" width="100%">
+</p>
+
+<p align="center"><a href="screenshots/whole_page_mobile.webp">View the full-page mobile layout</a></p>
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="screenshots/chart.webp" alt="Live voltage and current history chart" width="100%">
+      <sub>Live history chart</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="screenshots/supply-profiles_1.webp" alt="Supply profile matching the current settings" width="100%">
+      <sub>Save and load supply profiles</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="screenshots/supply-profiles_2.webp" alt="Supply profile with different saved settings" width="100%">
+      <sub>Review saved settings before loading</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="screenshots/login.webp" alt="Login screen" width="100%">
+      <sub>Login screen</sub>
+    </td>
+  </tr>
+</table>
+
 ## Features
 
 | Feature | Description |
