@@ -854,6 +854,7 @@ main.wrap > section.controls {
   .opts-grid .field:last-child { grid-column: 1 / -1; }
   #chart { height: 180px; }
   .chart-panel, .profile-panel, .control-panel { padding: 12px; }
+  main.wrap > .profile-panel[aria-label="Record to CSV"] { padding-bottom: 12px; }
   .field-grid { gap: 8px; }
   .button-row { gap: 8px; }
   .profile-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
